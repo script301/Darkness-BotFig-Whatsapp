@@ -1,0 +1,4 @@
+node_modules/
+auth/
+main-group.json
+*.log

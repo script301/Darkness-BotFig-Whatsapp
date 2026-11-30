@@ -1,0 +1,184 @@
+<div align="center">
+
+<img src="./banner.png" alt="Darkness" width="100%">
+
+# 🌑 Darkness
+
+**Bot de figurinhas para WhatsApp, com suporte a figurinhas com áudio.**
+
+![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-ES%20Modules-F7DF1E?logo=javascript&logoColor=black)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-obrigat%C3%B3rio-007808?logo=ffmpeg&logoColor=white)
+![Termux](https://img.shields.io/badge/Termux-Android-000000?logo=android&logoColor=3DDC84)
+![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
+
+[YouTube @scriptnza](https://youtube.com/@scriptnza) • [Grupo no WhatsApp](https://chat.whatsapp.com/FNw37RmVfybAXZLgrm48zU)
+
+</div>
+
+---
+
+## 📖 Sobre
+
+**Darkness** é um bot de WhatsApp feito em **JavaScript (Node.js)** que transforma fotos, vídeos, GIFs e figurinhas em figurinhas prontas para uso, incluindo as **figurinhas com áudio**, recurso novo do WhatsApp.
+
+Ele roda direto no celular (Termux) ou no computador (Windows), conecta à sua conta por **código de pareamento** (sem QR code, então funciona mesmo com um só aparelho) e se atualiza sozinho pelo Git.
+
+Todas as figurinhas saem com o autor **scriptnza**.
+
+---
+
+## ✨ Funcionalidades
+
+- 🖼️ **Figurinhas normais** a partir de foto ou vídeo (estáticas ou animadas)
+- 🔊 **Figurinhas com áudio** a partir de um vídeo com som
+- 🎵 **Montagem livre:** junta qualquer foto, vídeo, GIF ou figurinha pronta com o áudio que você escolher
+- 🎬 **Extração de áudio** de um vídeo para usar em outra figurinha
+- 🔁 **Reenvio** da última figurinha com áudio, caso chegue sem som
+- 🖼️ **Preenchimento total do quadro:** a mídia é cortada no centro para ocupar os 512x512, sem bordas pretas
+- 📦 **Ajuste automático de tamanho:** reduz qualidade, fps e duração até a figurinha caber no limite de ~500KB do WhatsApp
+- 🔇 **Detecção de áudio mudo ou ausente**, com aviso claro para quem pediu
+- 👥 **Funciona em conversas privadas e em grupos**
+- 📋 **Menu** com os comandos e o tempo de atividade do bot
+- 👋 **Boas-vindas** com o menu para quem entra no grupo principal
+- 📣 **Avisos no grupo principal:** bot ativado, desativado, atualizando e erros
+- 🔄 **Atualização automática** pelo Git, com reinício e **rollback** se a versão nova falhar
+- 🎨 **Painel no console** com arte ASCII, status da conexão e versão
+
+---
+
+## 💬 Comandos no WhatsApp
+
+| Comando | O que faz |
+|---|---|
+| `!s` | Foto ou vídeo vira figurinha normal |
+| `!sa` | Vídeo com som vira figurinha com áudio (usa o som do próprio vídeo) |
+| `!sf` | Figurinha com o áudio que você escolher (veja abaixo) |
+| `!sf som` | Marque um vídeo com isso para usar **só o áudio dele** |
+| `!re` | Reenvia a última figurinha com áudio da conversa |
+| `!menu` | Mostra os comandos e o tempo ativo |
+
+Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
+
+### Como usar o `!sf`
+
+1. Marque a foto, vídeo, GIF ou figurinha com `!sf`
+2. Marque o áudio com `!sf` (ou um vídeo com `!sf som`)
+3. A ordem tanto faz. O bot guarda a primeira parte por até 10 minutos
+
+---
+
+## ⌨️ Comandos no console
+
+| Comando | O que faz |
+|---|---|
+| `grupo` | Define como **grupo principal** o último grupo que recebeu mensagem |
+| `menu` | Mostra o menu no console |
+| `atualizar` | Procura atualização agora |
+| `ajuda` | Lista os comandos |
+
+O grupo principal fica salvo em `main-group.json`.
+
+---
+
+## 🛠️ Tecnologias
+
+| Tecnologia | Uso |
+|---|---|
+| [Node.js](https://nodejs.org) 20+ | Ambiente de execução (JavaScript, ES Modules) |
+| [Baileys](https://github.com/WhiskeySockets/Baileys) | Conexão com o WhatsApp (biblioteca não oficial) |
+| [FFmpeg](https://ffmpeg.org) | Conversão de imagem, vídeo e áudio |
+| [node-webpmux](https://github.com/ApeironTsuka/node-webpmux) | Metadados (autor) das figurinhas WebP |
+| [pino](https://github.com/pinojs/pino) | Logger interno do Baileys |
+| Git | Atualização automática |
+
+---
+
+## 📦 Instalação
+
+### 📱 Termux (Android)
+
+Use o Termux da **F-Droid** ou do GitHub oficial (a versão da Play Store está abandonada).
+
+```bash
+git clone https://github.com/script301/Darkness-BotFig-Whatsapp.git darkness
+cd darkness
+bash install-termux.sh
+termux-wake-lock && npm start
+```
+
+### 🖥️ Windows
+
+```bat
+git clone https://github.com/script301/Darkness-BotFig-Whatsapp.git darkness
+cd darkness
+install-windows.bat
+npm start
+```
+
+O instalador do Windows usa o `winget` para instalar Node.js, FFmpeg e Git quando faltam. Se ele instalar algo, feche o terminal, abra de novo e rode o arquivo mais uma vez.
+
+### 🔑 Primeiro login
+
+1. Rode `npm start`
+2. Digite seu número com DDI e DDD (ex: `5511999999999`)
+3. O bot mostra um **código de 8 dígitos**
+4. No WhatsApp: **Aparelhos conectados → Conectar → Conectar com número de telefone** e digite o código
+
+A sessão fica salva na pasta `auth/`.
+
+---
+
+## 🔄 Atualização automática
+
+O `launcher.mjs` é quem liga o bot (`npm start`):
+
+1. Ao iniciar, procura atualização no Git e baixa antes de ligar
+2. A cada 30 minutos, checa de novo (mude com a variável `BOT_UPDATE_INTERVAL_MIN`)
+3. Ao achar versão nova, avisa o grupo, desliga o bot, baixa, instala dependências (só se o `package.json` mudou) e liga de novo
+4. Se a versão nova cair 3 vezes seguidas logo após atualizar, **volta sozinho para a versão anterior** e pausa as atualizações
+5. Não atualiza se houver alterações locais não salvas no Git
+
+---
+
+## 🗂️ Estrutura
+
+```
+darkness/
+├── index.mjs            # o bot
+├── launcher.mjs         # inicia o bot, atualiza e reinicia
+├── package.json         # dependências e scripts
+├── install-termux.sh    # instalador para Termux
+├── install-windows.bat  # instalador para Windows
+├── banner.png           # imagem de capa do README
+├── .gitignore
+├── auth/                # sessão do WhatsApp (gerada, não vai pro Git)
+└── main-group.json      # grupo principal (gerado, não vai pro Git)
+```
+
+---
+
+## ⚠️ Avisos importantes
+
+- **Uso não oficial.** O Baileys não é uma API oficial do WhatsApp. Contas que usam bots podem ser **limitadas ou banidas**. Se o número é importante para você, use um chip só para o bot.
+- **Figurinha com áudio é experimental.** O formato foi descoberto pela comunidade (engenharia reversa) e pode mudar ou falhar em alguns aparelhos e versões do WhatsApp.
+- **Proteja a pasta `auth/`.** Quem tiver acesso a ela controla sua conta do WhatsApp. Nunca suba para o Git nem compartilhe.
+- **Atualização automática executa código do repositório.** Ative a verificação em duas etapas no GitHub e dê acesso de escrita só a quem você confia.
+- Projeto sem vínculo com o WhatsApp ou a Meta.
+
+---
+
+## 🙏 Créditos
+
+- Implementação de referência da figurinha com áudio: [coelhobugado/whatsapp-figurinhas-com-som](https://github.com/coelhobugado/whatsapp-figurinhas-com-som) (MIT)
+- Conexão com o WhatsApp: [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys)
+
+---
+
+<div align="center">
+
+Feito por **scriptnza**
+
+[YouTube](https://youtube.com/@scriptnza) • [Grupo do WhatsApp](https://chat.whatsapp.com/FNw37RmVfybAXZLgrm48zU)
+
+</div>
