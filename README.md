@@ -112,7 +112,7 @@ termux-wake-lock && npm start
 ```bat
 git clone https://github.com/script301/Darkness-BotFig-Whatsapp.git darkness
 cd darkness
-install-windows.bat
+./install-windows.bat
 npm start
 ```
 
