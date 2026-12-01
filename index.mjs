@@ -42,7 +42,7 @@ let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
 
-const VERSION = '2.3.1'
+const VERSION = '2.3.2'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -147,6 +147,7 @@ function cookiesPath() {
 }
 
 const startedAt = Date.now()
+const BOOT_TS = Math.floor(startedAt / 1000)
 let mainGroup = null
 let lastGroup = null
 try {
@@ -827,14 +828,19 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type === 'append') markSyncing()
+    if (type === 'append') {
+      const old = messages.filter((m) => {
+        const t = Number(m.messageTimestamp)
+        return t && Date.now() / 1000 - t > 60
+      })
+      if (old.length) markSyncing(old.length)
+    }
     for (const msg of messages) {
       try {
         if (!msg.message || !msg.key?.remoteJid) continue
         if (msg.key.remoteJid === 'status@broadcast') continue
-        if (type === 'append') continue
         const ts = Number(msg.messageTimestamp)
-        if (ts && Date.now() / 1000 - ts > 120) continue
+        if (ts && (ts < BOOT_TS - 5 || Date.now() / 1000 - ts > 120)) continue
         if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
         const cmd = text.split(/\s+/)[0]
@@ -956,18 +962,24 @@ function startConsole() {
 let syncing = false
 let syncTimer = null
 let syncCount = 0
-function markSyncing() {
-  syncCount++
+let syncAnnounced = false
+let lastSyncNotice = 0
+function markSyncing(count = 1) {
+  syncCount += count
   if (!syncing) {
     syncing = true
+    syncAnnounced = Date.now() - lastSyncNotice > 10 * 60_000
     log('🔄 Sincronizando mensagens antigas do WhatsApp... (comandos de quando o bot estava desligado serão ignorados)')
-    notify('🔄 *Sincronizando mensagens antigas...* Comandos de quando o bot estava desligado são ignorados.')
+    if (syncAnnounced) {
+      lastSyncNotice = Date.now()
+      notify('🔄 *Sincronizando mensagens antigas...* Comandos de quando o bot estava desligado são ignorados.')
+    }
   }
   clearTimeout(syncTimer)
   syncTimer = setTimeout(() => {
     syncing = false
     log(`✅ Sincronização concluída (${syncCount} mensagens antigas ignoradas)`)
-    notify(`✅ *Sincronização concluída.* ${syncCount} mensagens antigas ignoradas. Pode mandar seus comandos.`)
+    if (syncAnnounced) notify(`✅ *Sincronização concluída.* ${syncCount} mensagens antigas ignoradas. Pode mandar seus comandos.`)
     syncCount = 0
   }, 8000)
 }

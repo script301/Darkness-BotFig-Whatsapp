@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2
+- Corrigido o aviso de sincronização que se repetia no grupo.
+- Comandos recebidos enquanto o bot estava desligado são ignorados.
+
 ## 2.3.1
 - O bot mostra o que mudou na atualização logo ao ligar.
 
