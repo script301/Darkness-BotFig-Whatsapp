@@ -41,7 +41,7 @@ let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
 
-const VERSION = '2.1.1'
+const VERSION = '2.1.2'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -468,6 +468,7 @@ let chain = Promise.resolve()
 const enqueue = (fn) => {
   chain = chain.then(fn).catch((e) => logErr('Fila:', e.stack || e.message))
 }
+const recentVideos = new Map()
 const busy = new Set()
 const LOCKED_COMMANDS = new Set(['!s', '!sa'])
 const seen = new Set()
@@ -732,14 +733,37 @@ async function start() {
         if (isDuplicate(msg)) continue
         const arg = text.split(/\s+/)[1] || ''
         const sender = msg.key.participant || msg.key.remoteJid
-        log(`📥 ${cmd} recebido de ${sender.split('@')[0]} (id ${String(msg.key.id).slice(0, 8)}, ${type})`)
+        const media = findMedia(msg)
+        const direct = media?.msg === msg
+        const raw = msg.message
+        const assoc = raw.messageContextInfo?.messageAssociation
+        const upgrade = !!(raw.associatedChildMessage || raw.editedMessage || assoc?.parentMessageKey)
+        const details = media
+          ? `${media.kind} ${media.content.seconds ?? '-'}s ${media.content.width ?? '?'}x${media.content.height ?? '?'}${direct ? '' : ' citada'}`
+          : 'sem mídia'
+        log(`📥 ${cmd} de ${sender.split('@')[0]} (id ${String(msg.key.id).slice(0, 8)}, ${type}, ${details}${assoc ? `, assoc=${assoc.associationType}` : ''}${raw.editedMessage ? ', editada' : ''})`)
+        if (upgrade) {
+          log('   ⏭️  ignorado: versão alternativa (HD) ou edição de outra mensagem')
+          continue
+        }
+        if (direct && media.kind === 'videoMessage' && media.content.seconds && LOCKED_COMMANDS.has(cmd)) {
+          const key = `${msg.key.remoteJid}|${sender}|${cmd}|${media.content.seconds}`
+          const last = recentVideos.get(key)
+          if (last && Date.now() - last < 60_000) {
+            log('   ⏭️  ignorado: mesmo vídeo enviado de novo (provável versão HD)')
+            continue
+          }
+          recentVideos.set(key, Date.now())
+          if (recentVideos.size > 100) {
+            for (const [k, t] of recentVideos) if (Date.now() - t > 300_000) recentVideos.delete(k)
+          }
+        }
         const locked = LOCKED_COMMANDS.has(cmd)
         if (locked && busy.has(sender)) {
           log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
           sock.sendMessage(msg.key.remoteJid, { text: 'Calma! Ainda estou fazendo a sua figurinha anterior 🙂' }).catch(() => {})
           continue
         }
-        const media = findMedia(msg)
         const valid = media && (
           (cmd === '!s' && ['imageMessage', 'videoMessage'].includes(media.kind)) ||
           (cmd === '!sa' && media.kind === 'videoMessage') ||
