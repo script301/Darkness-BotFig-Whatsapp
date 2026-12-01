@@ -11,6 +11,7 @@
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-obrigat%C3%B3rio-007808?logo=ffmpeg&logoColor=white)
 ![Termux](https://img.shields.io/badge/Termux-Android-000000?logo=android&logoColor=3DDC84)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-Debian%20%7C%20Ubuntu%20%7C%20Fedora%20%7C%20Arch-FCC624?logo=linux&logoColor=black)
 
 [YouTube @scriptnza](https://youtube.com/@scriptnza) • [Grupo no WhatsApp](https://chat.whatsapp.com/FNw37RmVfybAXZLgrm48zU)
 
@@ -22,7 +23,7 @@
 
 **Darkness** é um bot de WhatsApp feito em **JavaScript (Node.js)** que transforma fotos, vídeos, GIFs e figurinhas em figurinhas prontas para uso, incluindo as **figurinhas com áudio**, recurso novo do WhatsApp.
 
-Ele roda direto no celular (Termux) ou no computador (Windows), conecta à sua conta por **código de pareamento** (sem QR code, então funciona mesmo com um só aparelho) e se atualiza sozinho pelo Git.
+Ele roda direto no celular (Termux) ou no computador (Windows e Linux), conecta à sua conta por **código de pareamento** (sem QR code, então funciona mesmo com um só aparelho) e se atualiza sozinho pelo Git.
 
 Todas as figurinhas saem com o autor **scriptnza**.
 
@@ -112,11 +113,62 @@ termux-wake-lock && npm start
 ```bat
 git clone https://github.com/script301/Darkness-BotFig-Whatsapp.git darkness
 cd darkness
-./install-windows.bat
+install-windows.bat
 npm start
 ```
 
 O instalador do Windows usa o `winget` para instalar Node.js, FFmpeg e Git quando faltam. Se ele instalar algo, feche o terminal, abra de novo e rode o arquivo mais uma vez.
+
+### 🐧 Linux (Debian, Ubuntu, Fedora, Arch e derivados)
+
+```bash
+git clone https://github.com/script301/Darkness-BotFig-Whatsapp.git darkness
+cd darkness
+bash install-linux.sh
+npm start
+```
+
+O instalador detecta o gerenciador de pacotes (`apt`, `dnf` ou `pacman`), instala FFmpeg, Git e Node.js 22 (pelo NodeSource, se o Node do sistema for mais antigo que o 20) e roda o `npm install`. Ele também confere se o FFmpeg tem os encoders `libwebp` e `libopus`, necessários para as figurinhas.
+
+#### Rodando 24h no Linux
+
+Para deixar o bot em segundo plano com acesso ao console, use o `tmux`:
+
+```bash
+tmux new -s darkness
+npm start
+```
+
+Saia com `Ctrl+B` e depois `D`. Para voltar: `tmux attach -t darkness`.
+
+Para iniciar junto com o sistema, crie `/etc/systemd/system/darkness.service`:
+
+```ini
+[Unit]
+Description=Darkness - Bot de figurinhas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=SEU_USUARIO
+WorkingDirectory=/caminho/para/darkness
+ExecStart=/usr/bin/node launcher.mjs
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now darkness
+journalctl -u darkness -f
+```
+
+Faça o primeiro login (código de pareamento) rodando `npm start` manualmente antes. Como o serviço não tem teclado, os comandos do console (`grupo`, `atualizar`) não funcionam nele. Para usá-los, rode pelo `tmux`.
 
 ### 🔑 Primeiro login
 
@@ -150,6 +202,7 @@ darkness/
 ├── package.json         # dependências e scripts
 ├── install-termux.sh    # instalador para Termux
 ├── install-windows.bat  # instalador para Windows
+├── install-linux.sh     # instalador para Linux
 ├── banner.png           # imagem de capa do README
 ├── .gitignore
 ├── auth/                # sessão do WhatsApp (gerada, não vai pro Git)
