@@ -41,7 +41,7 @@ let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
 
-const VERSION = '2.1'
+const VERSION = '2.1.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -296,9 +296,8 @@ async function toWebp(buffer, isVideo) {
   await writeFile(inp, buffer)
   const ladder = isVideo
     ? [
-        { q: 60, fps: 15, t: 8 }, { q: 45, fps: 15, t: 8 }, { q: 35, fps: 12, t: 8 },
-        { q: 25, fps: 12, t: 8 }, { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 },
-        { q: 10, fps: 8, t: 4 },
+        { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
+        { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
       ]
     : [{ q: 70, fps: 15, t: 0 }, { q: 40, fps: 15, t: 0 }]
   try {
@@ -322,6 +321,7 @@ async function toWebp(buffer, isVideo) {
         result.stickerSeconds = t
         return result
       }
+      if (result.length > MAX_STICKER_BYTES * 1.6 && i < ladder.length - 2) i++
     }
     throw new Error('GRANDE_DEMAIS')
   } finally {
@@ -468,6 +468,8 @@ let chain = Promise.resolve()
 const enqueue = (fn) => {
   chain = chain.then(fn).catch((e) => logErr('Fila:', e.stack || e.message))
 }
+const busy = new Set()
+const LOCKED_COMMANDS = new Set(['!s', '!sa'])
 const seen = new Set()
 function isDuplicate(msg) {
   const id = `${msg.key.remoteJid}:${msg.key.id}`
@@ -513,7 +515,6 @@ async function handle(sock, msg, cmd, arg = '') {
       await sock.sendMessage(chat, { text: 'Envie ou responda uma foto/vídeo com o comando.' })
       return
     }
-    await react(sock, msg, '⏳')
     log(`   mídia: ${media.kind}`)
     const buffer = await downloadMediaMessage(
       media.msg, 'buffer', {},
@@ -717,7 +718,7 @@ async function start() {
     }
   })
 
-  sock.ev.on('messages.upsert', ({ messages }) => {
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
     for (const msg of messages) {
       try {
         if (!msg.message || !msg.key?.remoteJid) continue
@@ -730,7 +731,29 @@ async function start() {
         if (!['!s', '!sa', '!sf', '!menu', '!re'].includes(cmd)) continue
         if (isDuplicate(msg)) continue
         const arg = text.split(/\s+/)[1] || ''
-        enqueue(() => handle(sock, msg, cmd, arg))
+        const sender = msg.key.participant || msg.key.remoteJid
+        log(`📥 ${cmd} recebido de ${sender.split('@')[0]} (id ${String(msg.key.id).slice(0, 8)}, ${type})`)
+        const locked = LOCKED_COMMANDS.has(cmd)
+        if (locked && busy.has(sender)) {
+          log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
+          sock.sendMessage(msg.key.remoteJid, { text: 'Calma! Ainda estou fazendo a sua figurinha anterior 🙂' }).catch(() => {})
+          continue
+        }
+        const media = findMedia(msg)
+        const valid = media && (
+          (cmd === '!s' && ['imageMessage', 'videoMessage'].includes(media.kind)) ||
+          (cmd === '!sa' && media.kind === 'videoMessage') ||
+          cmd === '!sf'
+        )
+        if (valid) react(sock, msg, '⏳')
+        if (locked) busy.add(sender)
+        enqueue(async () => {
+          try {
+            await handle(sock, msg, cmd, arg)
+          } finally {
+            busy.delete(sender)
+          }
+        })
       } catch (e) {
         logErr('Erro ao receber mensagem:', e.stack || e.message)
       }
