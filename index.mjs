@@ -39,9 +39,9 @@ const logErr = (...a) => console.error(new Date().toLocaleTimeString('pt-BR'), '
 let currentSock = null
 let wasOnlineBefore = false
 let shuttingDown = false
-let pairingAsked = false
+let pairingNumber = ''
 
-const VERSION = '2.0'
+const VERSION = '2.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -614,15 +614,36 @@ async function handle(sock, msg, cmd, arg = '') {
   }
 }
 
+async function resolveVersion() {
+  if (typeof B.fetchLatestWaWebVersion === 'function') {
+    try {
+      const r = await B.fetchLatestWaWebVersion({})
+      if (r?.version && r.isLatest !== false) {
+        log(`Versão do WhatsApp Web (ao vivo): ${r.version.join('.')}`)
+        return r.version
+      }
+    } catch (e) {
+      logErr('Não consegui buscar a versão ao vivo:', e.message)
+    }
+  }
+  try {
+    const r = await fetchLatestBaileysVersion()
+    log(`Versão do WhatsApp Web (Baileys): ${r.version.join('.')}`)
+    return r.version
+  } catch (e) {
+    logErr('Não consegui buscar a versão, usando a padrão:', e.message)
+    return undefined
+  }
+}
+
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState('./auth')
-  let version
-  try {
-    ;({ version } = await fetchLatestBaileysVersion())
-    log(`Versão do WhatsApp Web: ${version.join('.')}`)
-  } catch (e) {
-    logErr('Não consegui buscar a versão mais recente, usando a padrão:', e.message)
+  if (!state.creds.registered && !pairingNumber) {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+    pairingNumber = (await rl.question('Seu número com DDI+DDD (ex: 5511999999999): ')).replace(/\D/g, '')
+    rl.close()
   }
+  const version = await resolveVersion()
   const sock = makeWASocket({
     ...(version ? { version } : {}),
     logger,
@@ -632,15 +653,23 @@ async function start() {
   })
   currentSock = sock
 
-  if (!sock.authState.creds.registered && !pairingAsked) {
-    pairingAsked = true
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
-    const number = (await rl.question('Seu número com DDI+DDD (ex: 5511999999999): ')).replace(/\D/g, '')
-    rl.close()
-    await sleep(2000)
-    const code = await sock.requestPairingCode(number)
-    console.log(`\nCÓDIGO: ${code}\n`)
-    console.log('WhatsApp > Aparelhos conectados > Conectar > "Conectar com número de telefone" e digite o código.\n')
+  if (!state.creds.registered) {
+    let requested = false
+    sock.ev.on('connection.update', async ({ qr }) => {
+      if (!qr || requested) return
+      requested = true
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const code = await sock.requestPairingCode(pairingNumber)
+          console.log(`\nCÓDIGO: ${code}\n`)
+          console.log('WhatsApp > Aparelhos conectados > Conectar > "Conectar com número de telefone" e digite o código.\n')
+          return
+        } catch (e) {
+          logErr(`Falha ao pedir o código (tentativa ${attempt}/3): ${e.message}`)
+          await sleep(2000)
+        }
+      }
+    })
   }
 
   sock.ev.on('creds.update', saveCreds)
