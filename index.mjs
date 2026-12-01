@@ -10,9 +10,10 @@ import pino from 'pino'
 import webp from 'node-webpmux'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { writeFile, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { writeFile, readFile, rm, mkdtemp, readdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir, homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { randomBytes, createCipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import readline from 'node:readline/promises'
 import rlSimple from 'node:readline'
@@ -41,7 +42,7 @@ let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
 
-const VERSION = '2.1.2'
+const VERSION = '2.3.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -134,6 +135,17 @@ async function checkTools() {
   console.log()
 }
 
+const CONFIG_FILE = './config.json'
+let config = {}
+try {
+  config = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
+} catch {}
+const saveConfig = () => writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2))
+function cookiesPath() {
+  const p = config.cookiesPath || './cookies.txt'
+  return existsSync(p) ? resolve(p) : null
+}
+
 const startedAt = Date.now()
 let mainGroup = null
 let lastGroup = null
@@ -161,8 +173,10 @@ function menuText() {
     '      _marque a imagem e o áudio com !sf (ordem livre)_',
     '*!sf som* → marque um vídeo pra usar só o áudio dele',
     '*!re* → reenvia a última figurinha com áudio (se chegou sem som)',
+    '*!corte <link> [início] <fim>* → trecho de YouTube/Instagram/TikTok',
     '*!menu* → mostra este menu',
     '',
+    '_Reações: ⏳ processando · ✅ pronto · ❌ erro · ⚠️ uso incorreto · ⛔ já há um pedido seu_',
     `⏱️ Ativo há ${uptime()}`,
     '✍️ by scriptnza',
   ].join('\n')
@@ -469,6 +483,45 @@ const enqueue = (fn) => {
   chain = chain.then(fn).catch((e) => logErr('Fila:', e.stack || e.message))
 }
 const recentVideos = new Map()
+const YTDLP = process.env.YTDLP_BIN || 'yt-dlp'
+const MAX_CLIP = 8
+const SUPPORTED = /^(https?:\/\/)?((www|m|vm|vt)\.)?(youtube\.com|youtu\.be|instagram\.com|tiktok\.com)\//i
+
+function parseTime(t) {
+  if (!t) return null
+  const s = t.replace(',', '.').trim()
+  if (/^\d+$/.test(s)) return Number(s) * 60
+  const m = s.match(/^(\d+)[.:](\d{1,2}(?:\.\d+)?)$/)
+  if (m) return Number(m[1]) * 60 + Number(m[2])
+  return null
+}
+
+const fmtSec = (sec) => {
+  const m = Math.floor(sec / 60)
+  return `${String(m).padStart(2, '0')}:${(sec - m * 60).toFixed(2).padStart(5, '0')}`
+}
+
+async function downloadSection(url, start, end) {
+  const dir = await mkdtemp(join(tmpdir(), 'dl-'))
+  try {
+    await run(YTDLP, [
+      '--no-playlist', '--no-warnings', '--no-part',
+      '-f', 'bv*[height<=720]+ba/b[height<=720]/b',
+      '--merge-output-format', 'mp4',
+      '--download-sections', `*${start.toFixed(2)}-${end.toFixed(2)}`,
+      '--force-keyframes-at-cuts',
+      ...(cookiesPath() ? ['--cookies', cookiesPath()] : []),
+      '-o', join(dir, 'clip.%(ext)s'),
+      url,
+    ], { timeout: 420_000, maxBuffer: 10 * 1024 * 1024 })
+    const file = (await readdir(dir)).find((n) => n.startsWith('clip.'))
+    if (!file) throw new Error('DOWNLOAD_VAZIO')
+    return { buf: await readFile(join(dir, file)), dir }
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true })
+    throw e
+  }
+}
 const busy = new Set()
 const LOCKED_COMMANDS = new Set(['!s', '!sa'])
 const seen = new Set()
@@ -480,11 +533,73 @@ function isDuplicate(msg) {
   return false
 }
 
+async function handleCut(sock, msg, chat, cmd) {
+  const parts = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/)
+  const url = parts[1]
+  if (!url || !SUPPORTED.test(url)) {
+    log('   uso incorreto: !corte <link> [início] <fim>')
+    await react(sock, msg, '⚠️')
+    return
+  }
+  let start = null
+  let end = null
+  if (parts.length >= 4) {
+    start = parseTime(parts[2])
+    end = parseTime(parts[3])
+  } else if (parts.length === 3) {
+    end = parseTime(parts[2])
+    if (end !== null) start = Math.max(0, end - MAX_CLIP)
+  }
+  if (start === null || end === null || end <= start) {
+    log('   tempo inválido')
+    await react(sock, msg, '⚠️')
+    return
+  }
+  let note = ''
+  if (end - start > MAX_CLIP) {
+    end = start + MAX_CLIP
+    note = `\n(trecho cortado para ${MAX_CLIP}s, limite da figurinha)`
+  }
+  log(`✂️  ${cmd} ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
+  await react(sock, msg, '⏳')
+
+  let dir = null
+  try {
+    const dl = await downloadSection(url, start, end)
+    dir = dl.dir
+    const sticker = await makeSticker(dl.buf, true)
+    if (cmd === '!cortesa') {
+      const ogg = await toOgg(dl.buf, Math.min(MAX_CLIP, end - start))
+      await sendSoundSticker(sock, chat, sticker, ogg, true)
+    } else {
+      await sock.sendMessage(chat, { sticker })
+    }
+    log('✅ Corte enviado')
+    await react(sock, msg, '✅')
+    if (note) log(note.trim())
+  } catch (e) {
+    logErr('Erro no corte:', e.stack || e.message)
+    await react(sock, msg, '❌')
+    let text = 'Não consegui baixar esse trecho. Confira o link e o tempo.'
+    if (e.code === 'ENOENT') text = 'O yt-dlp não está instalado no bot.'
+    else if (e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO') text = 'Esse trecho não tem áudio. Use !corte pra figurinha sem som.'
+    else if (e.message === 'GRANDE_DEMAIS') text = 'Esse trecho ficou pesado demais pra figurinha. Tente um trecho mais curto.'
+    log(`   ${text}`)
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
+}
+
 async function handle(sock, msg, cmd, arg = '') {
   const chat = msg.key.remoteJid
   const who = (msg.key.participant || chat).split('@')[0]
   const where = chat.endsWith('@g.us') ? 'grupo' : 'privado'
   log(`📩 ${cmd} de ${who} (${where})`)
+
+  if (cmd === '!corte' || cmd === '!cortesa') {
+    await handleCut(sock, msg, chat, cmd)
+    return
+  }
 
   if (cmd === '!menu') {
     await sock.sendMessage(chat, { text: menuText() })
@@ -494,7 +609,7 @@ async function handle(sock, msg, cmd, arg = '') {
   if (cmd === '!re') {
     const l = lastSound.get(chat)
     if (!l) {
-      await sock.sendMessage(chat, { text: 'Não tenho nenhuma figurinha com áudio recente aqui pra reenviar.' })
+      await react(sock, msg, '⚠️')
       return
     }
     try {
@@ -504,7 +619,6 @@ async function handle(sock, msg, cmd, arg = '') {
     } catch (e) {
       logErr('Erro no !re:', e.stack || e.message)
       await react(sock, msg, '❌')
-      await sock.sendMessage(chat, { text: 'Não consegui reenviar. Tenta de novo.' }).catch(() => {})
     }
     return
   }
@@ -513,7 +627,7 @@ async function handle(sock, msg, cmd, arg = '') {
     const media = findMedia(msg)
     if (!media) {
       log('   sem mídia na mensagem nem na citada')
-      await sock.sendMessage(chat, { text: 'Envie ou responda uma foto/vídeo com o comando.' })
+      await react(sock, msg, '⚠️')
       return
     }
     log(`   mídia: ${media.kind}`)
@@ -529,7 +643,7 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!s') {
       if (isAudio || isSticker) {
-        await sock.sendMessage(chat, { text: 'Use !s numa foto ou vídeo.' })
+        await react(sock, msg, '⚠️')
         return
       }
       const sticker = await makeSticker(buffer, isVideo)
@@ -541,14 +655,14 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!sa') {
       if (!isVideo) {
-        await sock.sendMessage(chat, { text: 'Use !sa num vídeo (o som do vídeo vira o áudio da figurinha).' })
+        await react(sock, msg, '⚠️')
         return
       }
       let ogg
       try {
         ogg = await toOgg(buffer, 8)
       } catch {
-        await sock.sendMessage(chat, { text: 'Esse vídeo não tem áudio (ou o som está mudo). Use !s pra figurinha normal.' })
+        log('   vídeo sem áudio ou mudo')
         await react(sock, msg, '❌')
         return
       }
@@ -569,7 +683,7 @@ async function handle(sock, msg, cmd, arg = '') {
         try {
           slot.audio = { ogg: await toOgg(buffer, 10), src: buffer }
         } catch {
-          await sock.sendMessage(chat, { text: 'Não achei áudio nisso. Marque outro com !sf' })
+          log('   não achei áudio nisso')
           await react(sock, msg, '❌')
           return
         }
@@ -582,11 +696,6 @@ async function handle(sock, msg, cmd, arg = '') {
 
       if (!(slot.visual && slot.audio)) {
         log(`   guardado (${asAudio ? 'áudio' : 'imagem'}), aguardando ${asAudio ? 'figurinha/foto/vídeo' : 'áudio'}`)
-        await sock.sendMessage(chat, {
-          text: asAudio
-            ? '🎵 Áudio guardado! Agora marque a figurinha, foto ou vídeo com !sf'
-            : '🖼️ Guardado! Agora marque o áudio com !sf (ou um vídeo com !sf som)',
-        })
         await react(sock, msg, '👍')
         return
       }
@@ -608,11 +717,8 @@ async function handle(sock, msg, cmd, arg = '') {
     const heavy = e.message === 'GRANDE_DEMAIS'
     if (!heavy && chat !== mainGroup?.jid) await notifyError(cmd, e)
     await react(sock, msg, '❌')
-    await sock.sendMessage(chat, {
-      text: heavy
-        ? 'Esse vídeo é pesado demais pra virar figurinha (muito movimento/detalhe). Tenta um mais curto ou mais simples.'
-        : 'Deu erro ao criar a figurinha. Tenta de novo.',
-    }).catch(() => {})
+    log(heavy ? '   vídeo pesado demais pra figurinha' : '   erro ao criar a figurinha')
+    await react(sock, msg, heavy ? '⚠️' : '❌')
   }
 }
 
@@ -683,7 +789,8 @@ async function start() {
       if (!wasOnlineBefore) {
         wasOnlineBefore = true
         const updated = process.env.BOT_UPDATED
-        await notify(`🟢 *Bot ativado!*${updated ? ` _(atualizado • ${updated})_` : ''} Digite *!menu* pra ver os comandos.`)
+        const changes = process.env.BOT_CHANGES ? `\n\n*O que mudou:*\n${process.env.BOT_CHANGES}` : ''
+        await notify(`🟢 *Bot ativado!*${updated ? ` _(atualizado • ${updated})_` : ''} Digite *!menu* pra ver os comandos.${changes}`)
         printStatus()
         startConsole()
       }
@@ -720,16 +827,18 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type === 'append') markSyncing()
     for (const msg of messages) {
       try {
         if (!msg.message || !msg.key?.remoteJid) continue
         if (msg.key.remoteJid === 'status@broadcast') continue
+        if (type === 'append') continue
         const ts = Number(msg.messageTimestamp)
         if (ts && Date.now() / 1000 - ts > 120) continue
         if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
         const cmd = text.split(/\s+/)[0]
-        if (!['!s', '!sa', '!sf', '!menu', '!re'].includes(cmd)) continue
+        if (!['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'].includes(cmd)) continue
         if (isDuplicate(msg)) continue
         const arg = text.split(/\s+/)[1] || ''
         const sender = msg.key.participant || msg.key.remoteJid
@@ -761,7 +870,7 @@ async function start() {
         const locked = LOCKED_COMMANDS.has(cmd)
         if (locked && busy.has(sender)) {
           log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
-          sock.sendMessage(msg.key.remoteJid, { text: 'Calma! Ainda estou fazendo a sua figurinha anterior 🙂' }).catch(() => {})
+          react(sock, msg, '⛔')
           continue
         }
         const valid = media && (
@@ -791,7 +900,31 @@ function startConsole() {
   consoleStarted = true
   const rl = rlSimple.createInterface({ input: process.stdin })
   rl.on('line', async (line) => {
-    const c = line.trim().toLowerCase()
+    const raw = line.trim()
+    if (raw.toLowerCase().startsWith('cookies')) {
+      const arg = raw.slice(7).trim().replace(/^["']|["']$/g, '')
+      if (!arg) {
+        const cur = cookiesPath()
+        log(cur ? `🍪 Cookies: ${cur}` : "🍪 Nenhum cookies configurado. Use: cookies <caminho do arquivo>")
+        return
+      }
+      if (['off', 'desligar', 'remover'].includes(arg.toLowerCase())) {
+        delete config.cookiesPath
+        saveConfig()
+        log('🍪 Cookies removidos')
+        return
+      }
+      const p = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
+      if (!existsSync(p)) {
+        log(`⚠️  Arquivo não encontrado: ${p}`)
+        return
+      }
+      config.cookiesPath = p
+      saveConfig()
+      log(`🍪 Cookies definidos: ${p}`)
+      return
+    }
+    const c = raw.toLowerCase()
     if (!c) return
     if (c === 'grupo') {
       if (!lastGroup) {
@@ -812,12 +945,31 @@ function startConsole() {
       if (process.send) process.send({ type: 'check-update' })
       else log('Inicie com npm start para usar a atualização automática.')
     } else if (c === 'ajuda' || c === 'help') {
-      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  atualizar → procura atualização agora\n  ajuda     → esta lista")
+      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  atualizar → procura atualização agora\n  cookies   → define o arquivo de cookies (cookies <caminho>)\n  ajuda     → esta lista")
       log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
     } else {
       log("Comando desconhecido. Digite 'ajuda'.")
     }
   })
+}
+
+let syncing = false
+let syncTimer = null
+let syncCount = 0
+function markSyncing() {
+  syncCount++
+  if (!syncing) {
+    syncing = true
+    log('🔄 Sincronizando mensagens antigas do WhatsApp... (comandos de quando o bot estava desligado serão ignorados)')
+    notify('🔄 *Sincronizando mensagens antigas...* Comandos de quando o bot estava desligado são ignorados.')
+  }
+  clearTimeout(syncTimer)
+  syncTimer = setTimeout(() => {
+    syncing = false
+    log(`✅ Sincronização concluída (${syncCount} mensagens antigas ignoradas)`)
+    notify(`✅ *Sincronização concluída.* ${syncCount} mensagens antigas ignoradas. Pode mandar seus comandos.`)
+    syncCount = 0
+  }, 8000)
 }
 
 async function shutdown(sig) {

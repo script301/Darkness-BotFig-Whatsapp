@@ -1,4 +1,5 @@
 import { spawn, execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -45,6 +46,30 @@ let updatesPaused = false
 let currentCommit = ''
 let rollbackTarget = ''
 let crashTimes = []
+let pendingNotes = ''
+
+function changesFor(version) {
+  try {
+    const txt = readFileSync(join(dir, 'CHANGELOG.md'), 'utf8')
+    const block = txt.split(/^## /m).find((b) => b.startsWith(version))
+    if (!block) return ''
+    return block.split('\n').slice(1)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('- '))
+      .map((l) => '• ' + l.slice(2))
+      .join('\n')
+  } catch {
+    return ''
+  }
+}
+
+function packageVersion() {
+  try {
+    return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version
+  } catch {
+    return ''
+  }
+}
 
 async function inspect() {
   try {
@@ -99,6 +124,7 @@ async function applyPendingAndLaunch() {
     say('⬇️', `Atualizando ${short(update.local)} → ${short(update.remote)}...`)
     const { launcherChanged } = await applyUpdate(update)
     tag = short(update.remote)
+    pendingNotes = changesFor(packageVersion())
     say('✅', `Atualizado para ${tag}`)
     if (launcherChanged) {
       say('⚠️', 'O launcher foi atualizado. Inicie o bot de novo (npm start).')
@@ -111,10 +137,12 @@ async function applyPendingAndLaunch() {
 }
 
 function launch(updatedTag = '') {
+  const notes = updatedTag ? pendingNotes : ''
+  pendingNotes = ''
   const proc = spawn(process.execPath, [ENTRY], {
     cwd: dir,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-    env: { ...process.env, BOT_COMMIT: currentCommit, BOT_UPDATED: updatedTag },
+    env: { ...process.env, BOT_COMMIT: currentCommit, BOT_UPDATED: updatedTag, BOT_CHANGES: notes },
   })
   child = proc
   proc.on('message', (m) => {
