@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.3
+- Vigia da conexão: reinicia sozinho se ela travar ou parar de responder.
+- Novo comando `status` no console (conexão, ping e memória).
+- Limite de memória do bot, pensado em celulares fracos.
+
 ## 2.3.2
 - Corrigido o aviso de sincronização que se repetia no grupo.
 - Comandos recebidos enquanto o bot estava desligado são ignorados.

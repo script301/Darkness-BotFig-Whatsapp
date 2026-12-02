@@ -12,7 +12,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { writeFile, readFile, rm, mkdtemp, readdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir, homedir } from 'node:os'
+import { tmpdir, homedir, freemem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomBytes, createCipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import readline from 'node:readline/promises'
@@ -38,11 +38,16 @@ const log = (...a) => console.log(new Date().toLocaleTimeString('pt-BR'), ...a)
 const logErr = (...a) => console.error(new Date().toLocaleTimeString('pt-BR'), '❌', ...a)
 
 let currentSock = null
+let connState = 'idle'
+let connSince = Date.now()
+let lastPingOk = 0
+let lastEventAt = Date.now()
+let watchdogTimer = null
 let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
 
-const VERSION = '2.3.2'
+const VERSION = '2.3.3'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -723,6 +728,72 @@ async function handle(sock, msg, cmd, arg = '') {
   }
 }
 
+const withTimeout = (promise, ms) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
+
+function startWatchdog() {
+  clearInterval(watchdogTimer)
+  let failures = 0
+  let ticks = 0
+  let pingSupported
+  const ping = (sock) =>
+    withTimeout(
+      sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] }),
+      25_000
+    )
+  watchdogTimer = setInterval(async () => {
+    const sock = currentSock
+    if (!sock || shuttingDown) return
+    ticks++
+    if (connState === 'connecting' && Date.now() - connSince > 90_000) {
+      logErr('Conexão travada em "connecting" há mais de 90s. Reiniciando a conexão...')
+      sock.end(new Error('watchdog: connecting travado'))
+      return
+    }
+    if (connState !== 'open') return
+    if (sock.ws?.isOpen === false) {
+      logErr('O socket está fechado mas a conexão consta como aberta. Reiniciando a conexão...')
+      sock.end(new Error('watchdog: socket fechado'))
+      return
+    }
+    if (pingSupported === false) return
+    try {
+      await ping(sock)
+      lastPingOk = Date.now()
+      failures = 0
+      pingSupported = true
+    } catch (e) {
+      if (pingSupported === undefined) {
+        pingSupported = false
+        log('ℹ️  Ping de verificação indisponível nesta versão. Vigiando só o estado da conexão.')
+        return
+      }
+      failures++
+      logErr(`Ping falhou (${failures}/2): ${e.message}`)
+      if (failures >= 2) {
+        failures = 0
+        logErr('A conexão parece morta. Reiniciando a conexão...')
+        sock.end(new Error('watchdog: ping sem resposta'))
+      }
+    }
+    if (ticks % 30 === 0) log(`💓 Bot online · RAM livre ${Math.round(freemem() / 1048576)}MB`)
+  }, 60_000)
+}
+
+function printHealth() {
+  const mb = (n) => `${Math.round(n / 1048576)}MB`
+  const ago = (t) => (t ? `${Math.round((Date.now() - t) / 1000)}s atrás` : 'nunca')
+  console.log([
+    '',
+    `  Conexão       ${connState} (há ${Math.round((Date.now() - connSince) / 1000)}s)`,
+    `  Último ping   ${ago(lastPingOk)}`,
+    `  Último evento ${ago(lastEventAt)}`,
+    `  Ativo há      ${uptime()}`,
+    `  RAM do bot    ${mb(process.memoryUsage().rss)} · livre no sistema ${mb(freemem())}`,
+    '',
+  ].join('\n'))
+}
+
 async function resolveVersion() {
   if (typeof B.fetchLatestWaWebVersion === 'function') {
     try {
@@ -783,9 +854,14 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds)
   sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-    if (connection) log(`📶 Conexão: ${connection}`)
+    if (connection) {
+      connState = connection
+      connSince = Date.now()
+      log(`📶 Conexão: ${connection}`)
+    }
     if (connection === 'open') {
       log('✅ Bot online!')
+      startWatchdog()
       await sleep(1500)
       if (!wasOnlineBefore) {
         wasOnlineBefore = true
@@ -828,6 +904,7 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
+    lastEventAt = Date.now()
     if (type === 'append') {
       const old = messages.filter((m) => {
         const t = Number(m.messageTimestamp)
@@ -947,11 +1024,13 @@ function startConsole() {
       await currentSock.sendMessage(mainGroup.jid, { text: '📌 Este agora é o grupo principal do bot. Os avisos aparecem aqui.' }).catch(() => {})
     } else if (c === 'menu') {
       console.log('\n' + menuText().replace(/[*_]/g, '') + '\n')
+    } else if (c === 'status') {
+      printHealth()
     } else if (c === 'atualizar') {
       if (process.send) process.send({ type: 'check-update' })
       else log('Inicie com npm start para usar a atualização automática.')
     } else if (c === 'ajuda' || c === 'help') {
-      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  atualizar → procura atualização agora\n  cookies   → define o arquivo de cookies (cookies <caminho>)\n  ajuda     → esta lista")
+      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  status    → mostra conexão, ping e memória\n  atualizar → procura atualização agora\n  cookies   → define o arquivo de cookies (cookies <caminho>)\n  ajuda     → esta lista")
       log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
     } else {
       log("Comando desconhecido. Digite 'ajuda'.")
