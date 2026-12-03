@@ -57,6 +57,9 @@ Todas as figurinhas saem com o autor **scriptnza**.
 | `!sf` | Figurinha com o áudio que você escolher (veja abaixo) |
 | `!sf som` | Marque um vídeo com isso para usar **só o áudio dele** |
 | `!re` | Reenvia a última figurinha com áudio da conversa |
+| `!corte <link> <fim>` | Figurinha sem som do trecho que termina no tempo informado (ex.: `!corte <link> 2` = últimos 8s até 02:00) |
+| `!corte <link> <início> <fim>` | Figurinha sem som de um trecho (ex.: `!corte <link> 2.05 2.25`) |
+| `!cortesa` | Mesmo que `!corte`, com o som do trecho |
 | `!menu` | Mostra os comandos e o tempo ativo |
 
 Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
@@ -65,7 +68,7 @@ Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
 
 1. Marque a foto, vídeo, GIF ou figurinha com `!sf`
 2. Marque o áudio com `!sf` (ou um vídeo com `!sf som`)
-3. A ordem tanto faz. O bot guarda a primeira parte por até 10 minutos
+3. A ordem tanto faz. O bot guarda a primeira parte por até 1 minuto
 
 ---
 
@@ -76,9 +79,41 @@ Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
 | `grupo` | Define como **grupo principal** o último grupo que recebeu mensagem |
 | `menu` | Mostra o menu no console |
 | `atualizar` | Procura atualização agora |
+| `cookies <caminho>` | Define o arquivo de cookies (opcional, para YouTube/Instagram/TikTok) |
+| `cookies` / `cookies off` | Mostra ou remove o arquivo de cookies |
+| `dono <número>` | Define o dono (só ele usa os comandos de admin) |
+| `pausar` / `retomar` | Pausa ou volta a atender os pedidos |
+| `reiniciar` | Reinicia o bot |
+| `ping` / `status` | Testa a conexão / mostra conexão, memória e fila |
 | `ajuda` | Lista os comandos |
 
 O grupo principal fica salvo em `main-group.json`.
+
+---
+
+## 🛡️ Comandos de admin (só o dono)
+
+Defina o dono no console com `dono 5511999999999`. A partir daí, só esse número (ou a própria conta do bot) usa estes comandos no WhatsApp:
+
+| Comando | O que faz |
+|---|---|
+| `!atualizar` | Procura atualização do bot (Git) e do yt-dlp |
+| `!reiniciar` | Reinicia o bot |
+| `!pausar` / `!retomar` | Pausa ou volta a atender os pedidos (quem pede recebe ⏸️) |
+| `!ping` | Mostra a latência com o WhatsApp |
+| `!status` | Conexão, memória, fila, versão e yt-dlp |
+| `!grupo 23:00 07:00` | Fecha e abre **este grupo** todo dia (precisa ser admin do grupo) |
+| `!grupo off` | Desativa o horário do grupo |
+| `!admin` | Lista os comandos de admin |
+
+O bot avisa no grupo antes de fechar e depois de abrir. O horário usa o relógio do sistema onde o bot roda.
+
+## ⏱️ Limites
+
+- Fila de até **10 pedidos**. A reação mostra a posição (1️⃣ a 🔟). Acima disso, 🚫.
+- `!corte` e `!cortesa`: **3 por pessoa a cada 10 minutos** (o dono não tem limite).
+- `!sf`: guarda a primeira parte por **1 minuto**.
+- O **yt-dlp** é verificado a cada 24 horas e atualizado sozinho.
 
 ---
 
@@ -199,6 +234,7 @@ O `launcher.mjs` é quem liga o bot (`npm start`):
 darkness/
 ├── index.mjs            # o bot
 ├── launcher.mjs         # inicia o bot, atualiza e reinicia
+├── texts.mjs            # todas as mensagens e menus do bot
 ├── package.json         # dependências e scripts
 ├── install-termux.sh    # instalador para Termux
 ├── install-windows.bat  # instalador para Windows

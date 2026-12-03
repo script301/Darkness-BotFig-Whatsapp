@@ -10,20 +10,22 @@ import pino from 'pino'
 import webp from 'node-webpmux'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { writeFile, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { writeFile, readFile, rm, mkdtemp, readdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir, homedir, freemem } from 'node:os'
+import { join, resolve } from 'node:path'
 import { randomBytes, createCipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import readline from 'node:readline/promises'
 import rlSimple from 'node:readline'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { T, R, KEYCAPS } from './texts.mjs'
 
 const run = promisify(execFile)
 const AUTHOR = 'scriptnza'
 const PACK = 'scriptnza'
 const MAX_STICKER_BYTES = 490_000
 const STATE_FILE = './main-group.json'
-const PENDING_TTL = 10 * 60 * 1000
+const PENDING_TTL = 60 * 1000
 const logger = pino({ level: 'silent' })
 
 const noisy = /^(Closing session|Removing old closed session|Decrypted message with closed session|Closing open session|Migrating session|Session already)/
@@ -37,11 +39,28 @@ const log = (...a) => console.log(new Date().toLocaleTimeString('pt-BR'), ...a)
 const logErr = (...a) => console.error(new Date().toLocaleTimeString('pt-BR'), '❌', ...a)
 
 let currentSock = null
+let connState = 'idle'
+let connSince = Date.now()
+let lastPingOk = 0
+let lastEventAt = Date.now()
+let watchdogTimer = null
 let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
+let paused = false
+let queued = 0
+let schedulerTimer = null
+const QUEUE_LIMIT = 10
+const CUT_LIMIT = 3
+const CUT_WINDOW_MS = 10 * 60_000
+const DAY_MS = 24 * 60 * 60_000
+const cutUsage = new Map()
+const groupState = new Map()
+const groupRetry = new Map()
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'])
+const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
 
-const VERSION = '2.1.2'
+const VERSION = '2.4.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -105,12 +124,17 @@ function printStatus() {
     row(`${label('Grupo')} ${group}`),
     row(`${label('Sistema')} ${system} · Node ${process.versions.node}`),
     row(`${label('Versão')} ${process.env.BOT_COMMIT || 'sem git'}`),
+    row(`${label('Dono')} ${config.owner ? '+' + config.owner : "não definido (dono <número>)"}`),
     row(`${label('Autor')} ${AUTHOR}`),
     edge('╠', '╣'),
     row(paint(244, 'No WhatsApp')),
-    row('!s   !sa   !sf   !re   !menu'),
+    row('!s !sa !sf !re !corte !cortesa !menu'),
+    row(paint(244, 'Admin (só o dono)')),
+    row('!atualizar !reiniciar !pausar !retomar'),
+    row('!ping !status !grupo !admin'),
     row(paint(244, 'No console')),
-    row('grupo   menu   atualizar   ajuda'),
+    row('grupo dono pausar retomar reiniciar'),
+    row('atualizar ping status cookies menu ajuda'),
     edge('╚', '╝'),
     '',
   ].join('\n'))
@@ -134,7 +158,59 @@ async function checkTools() {
   console.log()
 }
 
+const CONFIG_FILE = './config.json'
+let config = {}
+try {
+  config = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
+} catch {}
+const saveConfig = () => writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2))
+function cookiesPath() {
+  const p = config.cookiesPath || './cookies.txt'
+  return existsSync(p) ? resolve(p) : null
+}
+
+const digits = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+
+function learnOwnerLid(msg) {
+  const pairs = [[msg.key.participant, msg.key.participantAlt], [msg.key.remoteJid, msg.key.remoteJidAlt]]
+  for (const [a, b] of pairs) {
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (x?.endsWith('@lid') && y && !y.endsWith('@lid') && digits(y) === config.owner && config.ownerLid !== digits(x)) {
+        config.ownerLid = digits(x)
+        saveConfig()
+      }
+    }
+  }
+}
+
+function isOwner(msg) {
+  if (msg.key.fromMe) return true
+  if (!config.owner) return false
+  const ids = [msg.key.participant, msg.key.participantAlt, msg.key.remoteJid, msg.key.remoteJidAlt].filter(Boolean)
+  if (ids.some((j) => !j.endsWith('@lid') && digits(j) === config.owner)) {
+    learnOwnerLid(msg)
+    return true
+  }
+  return !!config.ownerLid && ids.some((j) => j.endsWith('@lid') && digits(j) === config.ownerLid)
+}
+
+function cutAllowed(sender) {
+  const now = Date.now()
+  const usage = cutUsage.get(sender)
+  if (!usage || now - usage.start >= CUT_WINDOW_MS) {
+    cutUsage.set(sender, { start: now, count: 1 })
+    if (cutUsage.size > 200) {
+      for (const [k, u] of cutUsage) if (now - u.start >= CUT_WINDOW_MS) cutUsage.delete(k)
+    }
+    return true
+  }
+  if (usage.count >= CUT_LIMIT) return false
+  usage.count++
+  return true
+}
+
 const startedAt = Date.now()
+const BOOT_TS = Math.floor(startedAt / 1000)
 let mainGroup = null
 let lastGroup = null
 try {
@@ -152,20 +228,7 @@ function uptime() {
 }
 
 function menuText() {
-  return [
-    '📋 *MENU — Bot de Figurinhas*',
-    '',
-    '*!s* → foto/vídeo vira figurinha',
-    '*!sa* → vídeo vira figurinha com o som dele',
-    '*!sf* → figurinha + áudio à sua escolha',
-    '      _marque a imagem e o áudio com !sf (ordem livre)_',
-    '*!sf som* → marque um vídeo pra usar só o áudio dele',
-    '*!re* → reenvia a última figurinha com áudio (se chegou sem som)',
-    '*!menu* → mostra este menu',
-    '',
-    `⏱️ Ativo há ${uptime()}`,
-    '✍️ by scriptnza',
-  ].join('\n')
+  return T.menu({ version: VERSION, uptime: uptime() })
 }
 
 async function notify(text) {
@@ -182,7 +245,7 @@ async function notifyError(cmd, e) {
   if (Date.now() - lastErrNotify < 30_000) return
   lastErrNotify = Date.now()
   const motivo = String(e?.message || e).split('\n')[0].slice(0, 100)
-  await notify(`⚠️ *Erro ao criar figurinha* (${cmd})\nMotivo: ${motivo}\nTente de novo em instantes.`)
+  await notify(T.error(cmd, motivo))
 }
 
 const react = (sock, msg, emoji) =>
@@ -469,6 +532,45 @@ const enqueue = (fn) => {
   chain = chain.then(fn).catch((e) => logErr('Fila:', e.stack || e.message))
 }
 const recentVideos = new Map()
+const YTDLP = process.env.YTDLP_BIN || 'yt-dlp'
+const MAX_CLIP = 8
+const SUPPORTED = /^(https?:\/\/)?((www|m|vm|vt)\.)?(youtube\.com|youtu\.be|instagram\.com|tiktok\.com)\//i
+
+function parseTime(t) {
+  if (!t) return null
+  const s = t.replace(',', '.').trim()
+  if (/^\d+$/.test(s)) return Number(s) * 60
+  const m = s.match(/^(\d+)[.:](\d{1,2}(?:\.\d+)?)$/)
+  if (m) return Number(m[1]) * 60 + Number(m[2])
+  return null
+}
+
+const fmtSec = (sec) => {
+  const m = Math.floor(sec / 60)
+  return `${String(m).padStart(2, '0')}:${(sec - m * 60).toFixed(2).padStart(5, '0')}`
+}
+
+async function downloadSection(url, start, end) {
+  const dir = await mkdtemp(join(tmpdir(), 'dl-'))
+  try {
+    await run(YTDLP, [
+      '--no-playlist', '--no-warnings', '--no-part',
+      '-f', 'bv*[height<=720]+ba/b[height<=720]/b',
+      '--merge-output-format', 'mp4',
+      '--download-sections', `*${start.toFixed(2)}-${end.toFixed(2)}`,
+      '--force-keyframes-at-cuts',
+      ...(cookiesPath() ? ['--cookies', cookiesPath()] : []),
+      '-o', join(dir, 'clip.%(ext)s'),
+      url,
+    ], { timeout: 420_000, maxBuffer: 10 * 1024 * 1024 })
+    const file = (await readdir(dir)).find((n) => n.startsWith('clip.'))
+    if (!file) throw new Error('DOWNLOAD_VAZIO')
+    return { buf: await readFile(join(dir, file)), dir }
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true })
+    throw e
+  }
+}
 const busy = new Set()
 const LOCKED_COMMANDS = new Set(['!s', '!sa'])
 const seen = new Set()
@@ -480,11 +582,73 @@ function isDuplicate(msg) {
   return false
 }
 
+async function handleCut(sock, msg, chat, cmd) {
+  const parts = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/)
+  const url = parts[1]
+  if (!url || !SUPPORTED.test(url)) {
+    log('   uso incorreto: !corte <link> [início] <fim>')
+    await react(sock, msg, '⚠️')
+    return
+  }
+  let start = null
+  let end = null
+  if (parts.length >= 4) {
+    start = parseTime(parts[2])
+    end = parseTime(parts[3])
+  } else if (parts.length === 3) {
+    end = parseTime(parts[2])
+    if (end !== null) start = Math.max(0, end - MAX_CLIP)
+  }
+  if (start === null || end === null || end <= start) {
+    log('   tempo inválido')
+    await react(sock, msg, '⚠️')
+    return
+  }
+  let note = ''
+  if (end - start > MAX_CLIP) {
+    end = start + MAX_CLIP
+    note = `\n(trecho cortado para ${MAX_CLIP}s, limite da figurinha)`
+  }
+  log(`✂️  ${cmd} ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
+  await react(sock, msg, '⏳')
+
+  let dir = null
+  try {
+    const dl = await downloadSection(url, start, end)
+    dir = dl.dir
+    const sticker = await makeSticker(dl.buf, true)
+    if (cmd === '!cortesa') {
+      const ogg = await toOgg(dl.buf, Math.min(MAX_CLIP, end - start))
+      await sendSoundSticker(sock, chat, sticker, ogg, true)
+    } else {
+      await sock.sendMessage(chat, { sticker })
+    }
+    log('✅ Corte enviado')
+    await react(sock, msg, '✅')
+    if (note) log(note.trim())
+  } catch (e) {
+    logErr('Erro no corte:', e.stack || e.message)
+    await react(sock, msg, '❌')
+    let text = 'Não consegui baixar esse trecho. Confira o link e o tempo.'
+    if (e.code === 'ENOENT') text = 'O yt-dlp não está instalado no bot.'
+    else if (e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO') text = 'Esse trecho não tem áudio. Use !corte pra figurinha sem som.'
+    else if (e.message === 'GRANDE_DEMAIS') text = 'Esse trecho ficou pesado demais pra figurinha. Tente um trecho mais curto.'
+    log(`   ${text}`)
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
+}
+
 async function handle(sock, msg, cmd, arg = '') {
   const chat = msg.key.remoteJid
   const who = (msg.key.participant || chat).split('@')[0]
   const where = chat.endsWith('@g.us') ? 'grupo' : 'privado'
   log(`📩 ${cmd} de ${who} (${where})`)
+
+  if (cmd === '!corte' || cmd === '!cortesa') {
+    await handleCut(sock, msg, chat, cmd)
+    return
+  }
 
   if (cmd === '!menu') {
     await sock.sendMessage(chat, { text: menuText() })
@@ -494,7 +658,7 @@ async function handle(sock, msg, cmd, arg = '') {
   if (cmd === '!re') {
     const l = lastSound.get(chat)
     if (!l) {
-      await sock.sendMessage(chat, { text: 'Não tenho nenhuma figurinha com áudio recente aqui pra reenviar.' })
+      await react(sock, msg, '⚠️')
       return
     }
     try {
@@ -504,7 +668,6 @@ async function handle(sock, msg, cmd, arg = '') {
     } catch (e) {
       logErr('Erro no !re:', e.stack || e.message)
       await react(sock, msg, '❌')
-      await sock.sendMessage(chat, { text: 'Não consegui reenviar. Tenta de novo.' }).catch(() => {})
     }
     return
   }
@@ -513,7 +676,7 @@ async function handle(sock, msg, cmd, arg = '') {
     const media = findMedia(msg)
     if (!media) {
       log('   sem mídia na mensagem nem na citada')
-      await sock.sendMessage(chat, { text: 'Envie ou responda uma foto/vídeo com o comando.' })
+      await react(sock, msg, '⚠️')
       return
     }
     log(`   mídia: ${media.kind}`)
@@ -529,7 +692,7 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!s') {
       if (isAudio || isSticker) {
-        await sock.sendMessage(chat, { text: 'Use !s numa foto ou vídeo.' })
+        await react(sock, msg, '⚠️')
         return
       }
       const sticker = await makeSticker(buffer, isVideo)
@@ -541,14 +704,14 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!sa') {
       if (!isVideo) {
-        await sock.sendMessage(chat, { text: 'Use !sa num vídeo (o som do vídeo vira o áudio da figurinha).' })
+        await react(sock, msg, '⚠️')
         return
       }
       let ogg
       try {
         ogg = await toOgg(buffer, 8)
       } catch {
-        await sock.sendMessage(chat, { text: 'Esse vídeo não tem áudio (ou o som está mudo). Use !s pra figurinha normal.' })
+        log('   vídeo sem áudio ou mudo')
         await react(sock, msg, '❌')
         return
       }
@@ -569,7 +732,7 @@ async function handle(sock, msg, cmd, arg = '') {
         try {
           slot.audio = { ogg: await toOgg(buffer, 10), src: buffer }
         } catch {
-          await sock.sendMessage(chat, { text: 'Não achei áudio nisso. Marque outro com !sf' })
+          log('   não achei áudio nisso')
           await react(sock, msg, '❌')
           return
         }
@@ -582,11 +745,6 @@ async function handle(sock, msg, cmd, arg = '') {
 
       if (!(slot.visual && slot.audio)) {
         log(`   guardado (${asAudio ? 'áudio' : 'imagem'}), aguardando ${asAudio ? 'figurinha/foto/vídeo' : 'áudio'}`)
-        await sock.sendMessage(chat, {
-          text: asAudio
-            ? '🎵 Áudio guardado! Agora marque a figurinha, foto ou vídeo com !sf'
-            : '🖼️ Guardado! Agora marque o áudio com !sf (ou um vídeo com !sf som)',
-        })
         await react(sock, msg, '👍')
         return
       }
@@ -608,12 +766,276 @@ async function handle(sock, msg, cmd, arg = '') {
     const heavy = e.message === 'GRANDE_DEMAIS'
     if (!heavy && chat !== mainGroup?.jid) await notifyError(cmd, e)
     await react(sock, msg, '❌')
-    await sock.sendMessage(chat, {
-      text: heavy
-        ? 'Esse vídeo é pesado demais pra virar figurinha (muito movimento/detalhe). Tenta um mais curto ou mais simples.'
-        : 'Deu erro ao criar a figurinha. Tenta de novo.',
-    }).catch(() => {})
+    log(heavy ? '   vídeo pesado demais pra figurinha' : '   erro ao criar a figurinha')
+    await react(sock, msg, heavy ? '⚠️' : '❌')
   }
+}
+
+const withTimeout = (promise, ms) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
+
+const pingSock = (sock) =>
+  withTimeout(
+    sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] }),
+    25_000
+  )
+
+async function pingServer() {
+  const started = Date.now()
+  try {
+    await pingSock(currentSock)
+    return Date.now() - started
+  } catch {
+    return null
+  }
+}
+
+async function ytdlpVersion() {
+  try {
+    return (await run(YTDLP, ['--version'], { timeout: 30_000 })).stdout.trim()
+  } catch {
+    return null
+  }
+}
+
+async function updateYtdlp() {
+  const before = await ytdlpVersion()
+  config.ytdlpCheckedAt = Date.now()
+  saveConfig()
+  if (!before) {
+    log('ℹ️  yt-dlp não encontrado. Pulando a atualização dele.')
+    return
+  }
+  log(`🔄 Verificando atualização do yt-dlp (atual ${before})...`)
+  try {
+    await run(YTDLP, ['-U'], { timeout: 180_000 })
+  } catch {
+    const py = process.platform === 'win32' ? 'python' : 'python3'
+    let ok = false
+    for (const args of [
+      ['-m', 'pip', 'install', '-U', '--break-system-packages', 'yt-dlp'],
+      ['-m', 'pip', 'install', '-U', 'yt-dlp'],
+    ]) {
+      try {
+        await run(py, args, { timeout: 300_000 })
+        ok = true
+        break
+      } catch {}
+    }
+    if (!ok) {
+      logErr('Não consegui atualizar o yt-dlp sozinho. Atualize manualmente (ex.: pip install -U yt-dlp).')
+      return
+    }
+  }
+  const after = await ytdlpVersion()
+  log(after && after !== before ? `✅ yt-dlp atualizado: ${before} → ${after}` : `✔ yt-dlp já está na versão mais recente (${after || before})`)
+}
+
+function scheduleYtdlp() {
+  const wait = Math.max(60_000, (config.ytdlpCheckedAt || 0) + DAY_MS - Date.now())
+  setTimeout(() => {
+    updateYtdlp()
+    setInterval(updateYtdlp, DAY_MS)
+  }, wait)
+}
+
+function requestUpdate() {
+  updateYtdlp()
+  if (process.send) {
+    process.send({ type: 'check-update' })
+    return true
+  }
+  log('Inicie com npm start para atualizar o bot automaticamente.')
+  return false
+}
+
+function parseHour(t) {
+  const m = String(t || '').trim().toLowerCase().match(/^(\d{1,2})(?:[:h](\d{2})?)?$/)
+  if (!m) return null
+  const h = Number(m[1])
+  const min = Number(m[2] || 0)
+  return h > 23 || min > 59 ? null : h * 60 + min
+}
+
+const fmtHour = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+
+function isClosedNow(close, open) {
+  const d = new Date()
+  const now = d.getHours() * 60 + d.getMinutes()
+  return close < open ? now >= close && now < open : now >= close || now < open
+}
+
+async function checkSchedules() {
+  const sock = currentSock
+  if (!sock || connState !== 'open') return
+  for (const [jid, sch] of Object.entries(config.schedules || {})) {
+    if (Date.now() < (groupRetry.get(jid) || 0)) continue
+    const want = isClosedNow(parseHour(sch.close), parseHour(sch.open)) ? 'closed' : 'open'
+    try {
+      let state = groupState.get(jid)
+      if (!state) {
+        const meta = await sock.groupMetadata(jid)
+        state = meta.announce ? 'closed' : 'open'
+        groupState.set(jid, state)
+      }
+      if (state === want) continue
+      if (want === 'closed') {
+        await sock.sendMessage(jid, { text: T.groupClosing(sch.open) })
+        await sock.groupSettingUpdate(jid, 'announcement')
+      } else {
+        await sock.groupSettingUpdate(jid, 'not_announcement')
+        await sock.sendMessage(jid, { text: T.groupOpened(sch.close) })
+      }
+      groupState.set(jid, want)
+      log(`${want === 'closed' ? '🔒 Grupo fechado' : '🔓 Grupo aberto'}: ${jid}`)
+    } catch (e) {
+      logErr(`Falha ao ${want === 'closed' ? 'fechar' : 'abrir'} o grupo ${jid} (o bot precisa ser admin): ${e.message}`)
+      groupRetry.set(jid, Date.now() + 10 * 60_000)
+    }
+  }
+}
+
+function startScheduler() {
+  clearInterval(schedulerTimer)
+  schedulerTimer = setInterval(checkSchedules, 60_000)
+  checkSchedules()
+}
+
+async function handleGroupSchedule(sock, msg, chat, args) {
+  if (!chat.endsWith('@g.us')) {
+    await react(sock, msg, R.usage)
+    return
+  }
+  config.schedules ||= {}
+  if (!args.length) {
+    const sch = config.schedules[chat]
+    await sock.sendMessage(chat, { text: sch ? T.scheduleInfo(sch.close, sch.open) : T.scheduleUsage })
+    return
+  }
+  if (['off', 'desligar', 'remover'].includes(args[0])) {
+    delete config.schedules[chat]
+    groupState.delete(chat)
+    saveConfig()
+    await sock.sendMessage(chat, { text: T.scheduleOff })
+    return
+  }
+  const close = parseHour(args[0])
+  const open = parseHour(args[1])
+  if (close === null || open === null || close === open) {
+    await sock.sendMessage(chat, { text: T.scheduleUsage })
+    return
+  }
+  config.schedules[chat] = { close: fmtHour(close), open: fmtHour(open) }
+  groupState.delete(chat)
+  groupRetry.delete(chat)
+  saveConfig()
+  await sock.sendMessage(chat, { text: T.scheduleSet(fmtHour(close), fmtHour(open)) })
+  checkSchedules()
+}
+
+async function handleAdmin(sock, msg, cmd, text) {
+  const chat = msg.key.remoteJid
+  const args = text.split(/\s+/).slice(1)
+  if (cmd === '!ping') {
+    await sock.sendMessage(chat, { text: T.pong(await pingServer()) })
+  } else if (cmd === '!status') {
+    const mb = (n) => `${Math.round(n / 1048576)}MB`
+    await sock.sendMessage(chat, {
+      text: T.status({
+        conn: connState,
+        uptime: uptime(),
+        version: VERSION,
+        commit: process.env.BOT_COMMIT || 'sem git',
+        rss: mb(process.memoryUsage().rss),
+        free: mb(freemem()),
+        queued,
+        paused,
+        group: mainGroup ? mainGroup.name : 'nenhum',
+        ytdlp: (await ytdlpVersion()) || 'não instalado',
+      }),
+    })
+  } else if (cmd === '!pausar') {
+    paused = true
+    log('⏸️  Bot pausado pelo dono')
+    await react(sock, msg, R.done)
+  } else if (cmd === '!retomar') {
+    paused = false
+    log('▶️  Bot retomado pelo dono')
+    await react(sock, msg, R.done)
+  } else if (cmd === '!atualizar') {
+    await react(sock, msg, requestUpdate() ? R.done : R.usage)
+  } else if (cmd === '!reiniciar') {
+    if (!process.send) {
+      log('Inicie com npm start para poder reiniciar sozinho.')
+      await react(sock, msg, R.usage)
+      return
+    }
+    await react(sock, msg, R.done)
+    process.send({ type: 'restart' })
+  } else if (cmd === '!admin') {
+    await sock.sendMessage(chat, { text: T.adminMenu })
+  } else if (cmd === '!grupo') {
+    await handleGroupSchedule(sock, msg, chat, args)
+  }
+}
+
+function startWatchdog() {
+  clearInterval(watchdogTimer)
+  let failures = 0
+  let ticks = 0
+  let pingSupported
+  watchdogTimer = setInterval(async () => {
+    const sock = currentSock
+    if (!sock || shuttingDown) return
+    ticks++
+    if (connState === 'connecting' && Date.now() - connSince > 90_000) {
+      logErr('Conexão travada em "connecting" há mais de 90s. Reiniciando a conexão...')
+      sock.end(new Error('watchdog: connecting travado'))
+      return
+    }
+    if (connState !== 'open') return
+    if (sock.ws?.isOpen === false) {
+      logErr('O socket está fechado mas a conexão consta como aberta. Reiniciando a conexão...')
+      sock.end(new Error('watchdog: socket fechado'))
+      return
+    }
+    if (pingSupported === false) return
+    try {
+      await pingSock(sock)
+      lastPingOk = Date.now()
+      failures = 0
+      pingSupported = true
+    } catch (e) {
+      if (pingSupported === undefined) {
+        pingSupported = false
+        log('ℹ️  Ping de verificação indisponível nesta versão. Vigiando só o estado da conexão.')
+        return
+      }
+      failures++
+      logErr(`Ping falhou (${failures}/2): ${e.message}`)
+      if (failures >= 2) {
+        failures = 0
+        logErr('A conexão parece morta. Reiniciando a conexão...')
+        sock.end(new Error('watchdog: ping sem resposta'))
+      }
+    }
+    if (ticks % 30 === 0) log(`💓 Bot online · RAM livre ${Math.round(freemem() / 1048576)}MB`)
+  }, 60_000)
+}
+
+function printHealth() {
+  const mb = (n) => `${Math.round(n / 1048576)}MB`
+  const ago = (t) => (t ? `${Math.round((Date.now() - t) / 1000)}s atrás` : 'nunca')
+  console.log([
+    '',
+    `  Conexão       ${connState} (há ${Math.round((Date.now() - connSince) / 1000)}s)`,
+    `  Último ping   ${ago(lastPingOk)}`,
+    `  Último evento ${ago(lastEventAt)}`,
+    `  Ativo há      ${uptime()}`,
+    `  Fila          ${queued} · pausado: ${paused ? 'sim' : 'não'}`,
+    `  RAM do bot    ${mb(process.memoryUsage().rss)} · livre no sistema ${mb(freemem())}`,
+    '',
+  ].join('\n'))
 }
 
 async function resolveVersion() {
@@ -676,16 +1098,22 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds)
   sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-    if (connection) log(`📶 Conexão: ${connection}`)
+    if (connection) {
+      connState = connection
+      connSince = Date.now()
+      log(`📶 Conexão: ${connection}`)
+    }
     if (connection === 'open') {
       log('✅ Bot online!')
+      startWatchdog()
       await sleep(1500)
       if (!wasOnlineBefore) {
         wasOnlineBefore = true
-        const updated = process.env.BOT_UPDATED
-        await notify(`🟢 *Bot ativado!*${updated ? ` _(atualizado • ${updated})_` : ''} Digite *!menu* pra ver os comandos.`)
+        await notify(T.online({ version: VERSION, updated: process.env.BOT_UPDATED, changes: process.env.BOT_CHANGES }))
         printStatus()
         startConsole()
+        startScheduler()
+        scheduleYtdlp()
       }
     }
     if (connection === 'close') {
@@ -712,7 +1140,7 @@ async function start() {
       log(`👋 Novo membro em ${mainGroup.name}`)
       clearTimeout(welcomeTimer)
       welcomeTimer = setTimeout(() => {
-        sock.sendMessage(id, { text: `👋 *Bem-vindo(a) ao grupo!*\n\n${menuText()}` }).catch((e) => logErr('Boas-vindas:', e.message))
+        sock.sendMessage(id, { text: T.welcome(menuText()) }).catch((e) => logErr('Boas-vindas:', e.message))
       }, 3000)
     } catch (e) {
       logErr('Erro nas boas-vindas:', e.message)
@@ -720,19 +1148,38 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
+    lastEventAt = Date.now()
+    if (type === 'append') {
+      const old = messages.filter((m) => {
+        const t = Number(m.messageTimestamp)
+        return t && Date.now() / 1000 - t > 60
+      })
+      if (old.length) markSyncing(old.length)
+    }
     for (const msg of messages) {
       try {
         if (!msg.message || !msg.key?.remoteJid) continue
         if (msg.key.remoteJid === 'status@broadcast') continue
         const ts = Number(msg.messageTimestamp)
-        if (ts && Date.now() / 1000 - ts > 120) continue
+        if (ts && (ts < BOOT_TS - 5 || Date.now() / 1000 - ts > 120)) continue
         if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
         const cmd = text.split(/\s+/)[0]
-        if (!['!s', '!sa', '!sf', '!menu', '!re'].includes(cmd)) continue
+        const isAdminCmd = ADMIN_COMMANDS.has(cmd)
+        if (!USER_COMMANDS.has(cmd) && !isAdminCmd) continue
         if (isDuplicate(msg)) continue
-        const arg = text.split(/\s+/)[1] || ''
         const sender = msg.key.participant || msg.key.remoteJid
+        const owner = isOwner(msg)
+        if (isAdminCmd) {
+          if (!owner) {
+            log(`🔒 ${cmd} de ${sender.split('@')[0]} ignorado: não é o dono`)
+            continue
+          }
+          log(`🛡️  ${cmd} (dono)`)
+          handleAdmin(sock, msg, cmd, text).catch((e) => logErr('Erro no comando de admin:', e.stack || e.message))
+          continue
+        }
+        const arg = text.split(/\s+/)[1] || ''
         const media = findMedia(msg)
         const direct = media?.msg === msg
         const raw = msg.message
@@ -758,23 +1205,47 @@ async function start() {
             for (const [k, t] of recentVideos) if (Date.now() - t > 300_000) recentVideos.delete(k)
           }
         }
+        if (paused && !owner) {
+          log('   ⏸️  ignorado: bot pausado')
+          react(sock, msg, R.paused)
+          continue
+        }
+        if (cmd === '!menu') {
+          sock.sendMessage(msg.key.remoteJid, { text: menuText() }).catch((e) => logErr('Menu:', e.message))
+          continue
+        }
         const locked = LOCKED_COMMANDS.has(cmd)
         if (locked && busy.has(sender)) {
           log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
-          sock.sendMessage(msg.key.remoteJid, { text: 'Calma! Ainda estou fazendo a sua figurinha anterior 🙂' }).catch(() => {})
+          react(sock, msg, R.limit)
           continue
         }
-        const valid = media && (
+        const isCut = cmd === '!corte' || cmd === '!cortesa'
+        if (isCut && !owner && !cutAllowed(sender)) {
+          log(`   ⛔ limite de ${CUT_LIMIT} cortes a cada 10 min atingido por ${sender.split('@')[0]}`)
+          react(sock, msg, R.limit)
+          continue
+        }
+        if (queued >= QUEUE_LIMIT) {
+          log(`   🚫 fila cheia (${queued}/${QUEUE_LIMIT})`)
+          react(sock, msg, R.full)
+          continue
+        }
+        const valid = (media && (
           (cmd === '!s' && ['imageMessage', 'videoMessage'].includes(media.kind)) ||
           (cmd === '!sa' && media.kind === 'videoMessage') ||
           cmd === '!sf'
-        )
-        if (valid) react(sock, msg, '⏳')
+        )) || (isCut && SUPPORTED.test(text.split(/\s+/)[1] || ''))
+        queued++
+        const position = queued
+        if (valid) react(sock, msg, position === 1 ? R.working : KEYCAPS[position] || R.working)
         if (locked) busy.add(sender)
         enqueue(async () => {
           try {
+            if (valid && position > 1) await react(sock, msg, R.working)
             await handle(sock, msg, cmd, arg)
           } finally {
+            queued--
             busy.delete(sender)
           }
         })
@@ -791,7 +1262,47 @@ function startConsole() {
   consoleStarted = true
   const rl = rlSimple.createInterface({ input: process.stdin })
   rl.on('line', async (line) => {
-    const c = line.trim().toLowerCase()
+    const raw = line.trim()
+    if (raw.toLowerCase().startsWith('cookies')) {
+      const arg = raw.slice(7).trim().replace(/^["']|["']$/g, '')
+      if (!arg) {
+        const cur = cookiesPath()
+        log(cur ? `🍪 Cookies: ${cur}` : "🍪 Nenhum cookies configurado. Use: cookies <caminho do arquivo>")
+        return
+      }
+      if (['off', 'desligar', 'remover'].includes(arg.toLowerCase())) {
+        delete config.cookiesPath
+        saveConfig()
+        log('🍪 Cookies removidos')
+        return
+      }
+      const p = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
+      if (!existsSync(p)) {
+        log(`⚠️  Arquivo não encontrado: ${p}`)
+        return
+      }
+      config.cookiesPath = p
+      saveConfig()
+      log(`🍪 Cookies definidos: ${p}`)
+      return
+    }
+    if (raw.toLowerCase().startsWith('dono')) {
+      const num = raw.slice(4).replace(/\D/g, '')
+      if (!num) {
+        log(config.owner ? `👑 Dono: +${config.owner}` : '👑 Dono não definido. Use: dono <número com DDI+DDD>')
+        return
+      }
+      if (num.length < 10 || num.length > 15) {
+        log('⚠️  Número inválido. Use DDI+DDD+número, ex.: dono 5511999999999')
+        return
+      }
+      config.owner = num
+      delete config.ownerLid
+      saveConfig()
+      log(`👑 Dono definido: +${num}`)
+      return
+    }
+    const c = raw.toLowerCase()
     if (!c) return
     if (c === 'grupo') {
       if (!lastGroup) {
@@ -805,14 +1316,31 @@ function startConsole() {
       mainGroup = { jid: lastGroup.jid, name }
       saveMainGroup()
       log(`⭐ Grupo principal definido: ${name}`)
-      await currentSock.sendMessage(mainGroup.jid, { text: '📌 Este agora é o grupo principal do bot. Os avisos aparecem aqui.' }).catch(() => {})
+      await currentSock.sendMessage(mainGroup.jid, { text: T.mainGroupSet }).catch(() => {})
+    } else if (c === 'pausar') {
+      paused = true
+      log('⏸️  Bot pausado')
+    } else if (c === 'retomar') {
+      paused = false
+      log('▶️  Bot retomado')
+    } else if (c === 'reiniciar') {
+      if (process.send) {
+        log('🔄 Reiniciando...')
+        process.send({ type: 'restart' })
+      } else {
+        log('Inicie com npm start para poder reiniciar sozinho.')
+      }
+    } else if (c === 'ping') {
+      const ms = await pingServer()
+      log(ms === null ? '🏓 Sem resposta do servidor' : `🏓 ${ms} ms`)
     } else if (c === 'menu') {
       console.log('\n' + menuText().replace(/[*_]/g, '') + '\n')
+    } else if (c === 'status') {
+      printHealth()
     } else if (c === 'atualizar') {
-      if (process.send) process.send({ type: 'check-update' })
-      else log('Inicie com npm start para usar a atualização automática.')
+      requestUpdate()
     } else if (c === 'ajuda' || c === 'help') {
-      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  atualizar → procura atualização agora\n  ajuda     → esta lista")
+      console.log(T.consoleHelp)
       log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
     } else {
       log("Comando desconhecido. Digite 'ajuda'.")
@@ -820,13 +1348,36 @@ function startConsole() {
   })
 }
 
+let syncing = false
+let syncTimer = null
+let syncCount = 0
+let syncAnnounced = false
+let lastSyncNotice = 0
+function markSyncing(count = 1) {
+  syncCount += count
+  if (!syncing) {
+    syncing = true
+    syncAnnounced = Date.now() - lastSyncNotice > 10 * 60_000
+    log('🔄 Sincronizando mensagens antigas do WhatsApp... (comandos de quando o bot estava desligado serão ignorados)')
+    if (syncAnnounced) {
+      lastSyncNotice = Date.now()
+      notify(T.syncStart)
+    }
+  }
+  clearTimeout(syncTimer)
+  syncTimer = setTimeout(() => {
+    syncing = false
+    log(`✅ Sincronização concluída (${syncCount} mensagens antigas ignoradas)`)
+    if (syncAnnounced) notify(T.syncDone(syncCount))
+    syncCount = 0
+  }, 8000)
+}
+
 async function shutdown(sig) {
   if (shuttingDown) return
   shuttingDown = true
   log(`🔴 Desligando (${sig})...`)
-  const text = sig === 'update'
-    ? '🔄 *Atualizando o bot...* Já volto!'
-    : `🔴 *Bot desativado* (ficou ativo por ${uptime()})`
+  const text = sig === 'update' ? T.updating : sig === 'restart' ? T.restarting : T.offline(uptime())
   await Promise.race([notify(text), sleep(4000)])
   await sleep(800)
   process.exit(0)
@@ -834,7 +1385,7 @@ async function shutdown(sig) {
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('message', (m) => {
-  if (m?.type === 'shutdown') shutdown(m.reason === 'update' ? 'update' : 'launcher')
+  if (m?.type === 'shutdown') shutdown(m.reason === 'update' || m.reason === 'restart' ? m.reason : 'launcher')
 })
 process.on('unhandledRejection', (e) => logErr('unhandledRejection:', e?.stack || e))
 process.on('uncaughtException', (e) => logErr('uncaughtException:', e?.stack || e))
