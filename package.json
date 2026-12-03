@@ -1,10 +1,6 @@
 {
   "name": "scriptnza-sticker-bot",
-<<<<<<< HEAD
   "version": "2.4.0",
-=======
-  "version": "2.3.3",
->>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
   "private": true,
   "type": "module",
   "main": "index.mjs",
