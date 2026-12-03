@@ -60,7 +60,11 @@ const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
 
+<<<<<<< HEAD
 const VERSION = '2.4.0'
+=======
+const VERSION = '2.3.3'
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -169,6 +173,7 @@ function cookiesPath() {
   return existsSync(p) ? resolve(p) : null
 }
 
+<<<<<<< HEAD
 const digits = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
 
 function learnOwnerLid(msg) {
@@ -209,6 +214,8 @@ function cutAllowed(sender) {
   return true
 }
 
+=======
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 const startedAt = Date.now()
 const BOOT_TS = Math.floor(startedAt / 1000)
 let mainGroup = null
@@ -228,7 +235,26 @@ function uptime() {
 }
 
 function menuText() {
+<<<<<<< HEAD
   return T.menu({ version: VERSION, uptime: uptime() })
+=======
+  return [
+    '📋 *MENU — Bot de Figurinhas*',
+    '',
+    '*!s* → foto/vídeo vira figurinha',
+    '*!sa* → vídeo vira figurinha com o som dele',
+    '*!sf* → figurinha + áudio à sua escolha',
+    '      _marque a imagem e o áudio com !sf (ordem livre)_',
+    '*!sf som* → marque um vídeo pra usar só o áudio dele',
+    '*!re* → reenvia a última figurinha com áudio (se chegou sem som)',
+    '*!corte <link> [início] <fim>* → trecho de YouTube/Instagram/TikTok',
+    '*!menu* → mostra este menu',
+    '',
+    '_Reações: ⏳ processando · ✅ pronto · ❌ erro · ⚠️ uso incorreto · ⛔ já há um pedido seu_',
+    `⏱️ Ativo há ${uptime()}`,
+    '✍️ by scriptnza',
+  ].join('\n')
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 }
 
 async function notify(text) {
@@ -774,6 +800,7 @@ async function handle(sock, msg, cmd, arg = '') {
 const withTimeout = (promise, ms) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
 
+<<<<<<< HEAD
 const pingSock = (sock) =>
   withTimeout(
     sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] }),
@@ -979,11 +1006,21 @@ async function handleAdmin(sock, msg, cmd, text) {
   }
 }
 
+=======
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 function startWatchdog() {
   clearInterval(watchdogTimer)
   let failures = 0
   let ticks = 0
   let pingSupported
+<<<<<<< HEAD
+=======
+  const ping = (sock) =>
+    withTimeout(
+      sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] }),
+      25_000
+    )
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
   watchdogTimer = setInterval(async () => {
     const sock = currentSock
     if (!sock || shuttingDown) return
@@ -1001,7 +1038,11 @@ function startWatchdog() {
     }
     if (pingSupported === false) return
     try {
+<<<<<<< HEAD
       await pingSock(sock)
+=======
+      await ping(sock)
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
       lastPingOk = Date.now()
       failures = 0
       pingSupported = true
@@ -1032,7 +1073,10 @@ function printHealth() {
     `  Último ping   ${ago(lastPingOk)}`,
     `  Último evento ${ago(lastEventAt)}`,
     `  Ativo há      ${uptime()}`,
+<<<<<<< HEAD
     `  Fila          ${queued} · pausado: ${paused ? 'sim' : 'não'}`,
+=======
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
     `  RAM do bot    ${mb(process.memoryUsage().rss)} · livre no sistema ${mb(freemem())}`,
     '',
   ].join('\n'))
@@ -1109,7 +1153,13 @@ async function start() {
       await sleep(1500)
       if (!wasOnlineBefore) {
         wasOnlineBefore = true
+<<<<<<< HEAD
         await notify(T.online({ version: VERSION, updated: process.env.BOT_UPDATED, changes: process.env.BOT_CHANGES }))
+=======
+        const updated = process.env.BOT_UPDATED
+        const changes = process.env.BOT_CHANGES ? `\n\n*O que mudou:*\n${process.env.BOT_CHANGES}` : ''
+        await notify(`🟢 *Bot ativado!*${updated ? ` _(atualizado • ${updated})_` : ''} Digite *!menu* pra ver os comandos.${changes}`)
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
         printStatus()
         startConsole()
         startScheduler()
@@ -1165,8 +1215,12 @@ async function start() {
         if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
         const cmd = text.split(/\s+/)[0]
+<<<<<<< HEAD
         const isAdminCmd = ADMIN_COMMANDS.has(cmd)
         if (!USER_COMMANDS.has(cmd) && !isAdminCmd) continue
+=======
+        if (!['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'].includes(cmd)) continue
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
         if (isDuplicate(msg)) continue
         const sender = msg.key.participant || msg.key.remoteJid
         const owner = isOwner(msg)
@@ -1217,7 +1271,11 @@ async function start() {
         const locked = LOCKED_COMMANDS.has(cmd)
         if (locked && busy.has(sender)) {
           log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
+<<<<<<< HEAD
           react(sock, msg, R.limit)
+=======
+          react(sock, msg, '⛔')
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
           continue
         }
         const isCut = cmd === '!corte' || cmd === '!cortesa'
@@ -1286,6 +1344,7 @@ function startConsole() {
       log(`🍪 Cookies definidos: ${p}`)
       return
     }
+<<<<<<< HEAD
     if (raw.toLowerCase().startsWith('dono')) {
       const num = raw.slice(4).replace(/\D/g, '')
       if (!num) {
@@ -1302,6 +1361,8 @@ function startConsole() {
       log(`👑 Dono definido: +${num}`)
       return
     }
+=======
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
     const c = raw.toLowerCase()
     if (!c) return
     if (c === 'grupo') {
@@ -1340,7 +1401,11 @@ function startConsole() {
     } else if (c === 'atualizar') {
       requestUpdate()
     } else if (c === 'ajuda' || c === 'help') {
+<<<<<<< HEAD
       console.log(T.consoleHelp)
+=======
+      console.log("Comandos do console:\n  grupo     → define o último grupo que recebeu algo como principal\n  menu      → mostra o menu\n  status    → mostra conexão, ping e memória\n  atualizar → procura atualização agora\n  cookies   → define o arquivo de cookies (cookies <caminho>)\n  ajuda     → esta lista")
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
       log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
     } else {
       log("Comando desconhecido. Digite 'ajuda'.")
@@ -1361,14 +1426,22 @@ function markSyncing(count = 1) {
     log('🔄 Sincronizando mensagens antigas do WhatsApp... (comandos de quando o bot estava desligado serão ignorados)')
     if (syncAnnounced) {
       lastSyncNotice = Date.now()
+<<<<<<< HEAD
       notify(T.syncStart)
+=======
+      notify('🔄 *Sincronizando mensagens antigas...* Comandos de quando o bot estava desligado são ignorados.')
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
     }
   }
   clearTimeout(syncTimer)
   syncTimer = setTimeout(() => {
     syncing = false
     log(`✅ Sincronização concluída (${syncCount} mensagens antigas ignoradas)`)
+<<<<<<< HEAD
     if (syncAnnounced) notify(T.syncDone(syncCount))
+=======
+    if (syncAnnounced) notify(`✅ *Sincronização concluída.* ${syncCount} mensagens antigas ignoradas. Pode mandar seus comandos.`)
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
     syncCount = 0
   }, 8000)
 }

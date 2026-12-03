@@ -46,7 +46,10 @@ let updatesPaused = false
 let currentCommit = ''
 let rollbackTarget = ''
 let crashTimes = []
+<<<<<<< HEAD
 let restartRequested = false
+=======
+>>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 let pendingNotes = ''
 
 function changesFor(version) {
