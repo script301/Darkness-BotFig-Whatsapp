@@ -1,6 +1,5 @@
 # Changelog
 
-<<<<<<< HEAD
 ## 2.4.0
 - Menus e mensagens refeitos, agora num arquivo só (`texts.mjs`).
 - Fila de pedidos: a reação mostra a posição (2️⃣, 3️⃣...) e a fila aceita até 10.
@@ -10,8 +9,6 @@
 - O yt-dlp se atualiza sozinho a cada 24 horas.
 - O `!sf` guarda a primeira parte por 1 minuto.
 
-=======
->>>>>>> 996fedda5965ea84da987ec867b599a1fc7175ba
 ## 2.3.3
 - Vigia da conexão: reinicia sozinho se ela travar ou parar de responder.
 - Novo comando `status` no console (conexão, ping e memória).
