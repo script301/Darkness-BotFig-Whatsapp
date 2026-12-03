@@ -60,7 +60,7 @@ const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
 
-const VERSION = '2.4.0'
+const VERSION = '2.4.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -187,11 +187,11 @@ function isOwner(msg) {
   if (msg.key.fromMe) return true
   if (!config.owner) return false
   const ids = [msg.key.participant, msg.key.participantAlt, msg.key.remoteJid, msg.key.remoteJidAlt].filter(Boolean)
-  if (ids.some((j) => !j.endsWith('@lid') && digits(j) === config.owner)) {
+  if (ids.some((j) => digits(j) === config.owner)) {
     learnOwnerLid(msg)
     return true
   }
-  return !!config.ownerLid && ids.some((j) => j.endsWith('@lid') && digits(j) === config.ownerLid)
+  return !!config.ownerLid && ids.some((j) => digits(j) === config.ownerLid)
 }
 
 function cutAllowed(sender) {

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.1
+- Corrigido o reconhecimento do dono quando o WhatsApp mostra o ID interno (LID) em vez do telefone.
+
 ## 2.4.0
 - Menus e mensagens refeitos, agora num arquivo só (`texts.mjs`).
 - Fila de pedidos: a reação mostra a posição (2️⃣, 3️⃣...) e a fila aceita até 10.
