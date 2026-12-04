@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.1
+- Instaladores (Termux, Linux e Windows) passam a instalar o yt-dlp e conferem as ferramentas no final.
+- No Termux, o yt-dlp é atualizado pelo `pkg`.
+
+## 2.5.0
+- Novo comando `!audio <link> [início] [fim]`: envia só o áudio do trecho (até 60s) e deixa pronto para o `!sf` por 1 minuto.
+
+## 2.4.2
+- Cortes baixam em até 480p, e a figurinha ganha níveis menores antes de desistir (menos erro de "pesado demais").
+
 ## 2.4.1
 - Corrigido o reconhecimento do dono quando o WhatsApp mostra o ID interno (LID) em vez do telefone.
 

@@ -27,6 +27,7 @@ export const T = {
       '✂️ *CORTAR DE UM LINK*',
       '▫️ *!corte* `link início fim` — sem som',
       '▫️ *!cortesa* `link início fim` — com som',
+      '▫️ *!audio* `link início fim` — só o áudio (até 60s), e fica pronto pro !sf',
       '      _YouTube, Instagram ou TikTok · até 8s_',
       '      _tempo: 2 = minuto 2 · 2.05 = 2min05s_',
       '      _só o fim? !corte link 2 pega os 8s antes do minuto 2_',

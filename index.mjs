@@ -57,10 +57,10 @@ const DAY_MS = 24 * 60 * 60_000
 const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
-const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa'])
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
 
-const VERSION = '2.4.1'
+const VERSION = '2.5.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -361,15 +361,16 @@ async function toWebp(buffer, isVideo) {
     ? [
         { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
         { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
+        { q: 10, fps: 8, t: 4, sz: 384 }, { q: 5, fps: 6, t: 3, sz: 320 }, { q: 5, fps: 5, t: 2, sz: 256 },
       ]
     : [{ q: 70, fps: 15, t: 0 }, { q: 40, fps: 15, t: 0 }]
   try {
     let result
     for (let i = 0; i < ladder.length; i++) {
-      const { q, fps, t } = ladder[i]
+      const { q, fps, t, sz = 512 } = ladder[i]
       const vf =
-        `fps=${fps},scale=512:512:force_original_aspect_ratio=increase,` +
-        'crop=512:512,setsar=1,format=yuva420p'
+        `fps=${fps},scale=${sz}:${sz}:force_original_aspect_ratio=increase,` +
+        `crop=${sz}:${sz},setsar=1,format=yuva420p`
       const args = ['-y', '-i', inp, '-vf', vf, '-an', '-vcodec', 'libwebp',
         '-lossless', '0', '-q:v', String(q), '-compression_level', i >= 2 ? '6' : '4',
         '-loop', '0', '-preset', 'default']
@@ -534,6 +535,7 @@ const enqueue = (fn) => {
 const recentVideos = new Map()
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp'
 const MAX_CLIP = 8
+const MAX_CLIP_AUDIO = 60
 const SUPPORTED = /^(https?:\/\/)?((www|m|vm|vt)\.)?(youtube\.com|youtu\.be|instagram\.com|tiktok\.com)\//i
 
 function parseTime(t) {
@@ -555,7 +557,7 @@ async function downloadSection(url, start, end) {
   try {
     await run(YTDLP, [
       '--no-playlist', '--no-warnings', '--no-part',
-      '-f', 'bv*[height<=720]+ba/b[height<=720]/b',
+      '-f', 'bv*[height<=480]+ba/b[height<=480]/b',
       '--merge-output-format', 'mp4',
       '--download-sections', `*${start.toFixed(2)}-${end.toFixed(2)}`,
       '--force-keyframes-at-cuts',
@@ -580,6 +582,56 @@ function isDuplicate(msg) {
   seen.add(id)
   if (seen.size > 500) seen.delete(seen.values().next().value)
   return false
+}
+
+async function handleAudio(sock, msg, chat) {
+  const parts = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/)
+  const url = parts[1]
+  let start = null
+  let end = null
+  if (parts.length === 2) { start = 0; end = 10 }
+  else if (parts.length >= 4) { start = parseTime(parts[2]); end = parseTime(parts[3]) }
+  else if (parts.length === 3) { end = parseTime(parts[2]); start = end === null ? null : Math.max(0, end - 10) }
+  if (!url || !SUPPORTED.test(url) || start === null || end === null || end <= start) {
+    log('   uso incorreto de !audio')
+    await react(sock, msg, R.usage)
+    return
+  }
+  if (end - start > MAX_CLIP_AUDIO) end = start + MAX_CLIP_AUDIO
+  log(`🎧 !audio ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
+  await react(sock, msg, R.working)
+
+  let dir = null
+  try {
+    dir = await mkdtemp(join(tmpdir(), 'au-'))
+    await run(YTDLP, [
+      '--no-playlist', '--no-warnings', '--no-part',
+      '-x', '--audio-format', 'mp3', '--audio-quality', '5',
+      '--download-sections', `*${start.toFixed(2)}-${end.toFixed(2)}`,
+      '--force-keyframes-at-cuts',
+      ...(cookiesPath() ? ['--cookies', cookiesPath()] : []),
+      '-o', join(dir, 'audio.%(ext)s'),
+      url,
+    ], { timeout: 300_000, maxBuffer: 10 * 1024 * 1024 })
+    const file = (await readdir(dir)).find((n) => n.startsWith('audio.'))
+    if (!file) throw new Error('DOWNLOAD_VAZIO')
+    const buf = await readFile(join(dir, file))
+    await sock.sendMessage(chat, { audio: buf, mimetype: 'audio/mpeg' })
+    const ogg = await toOgg(buf, 10).catch(() => null)
+    if (ogg) {
+      const keys = chatKeys(msg)
+      const slot = getSlot(keys)
+      slot.audio = { ogg }
+      saveSlot(keys, slot)
+      log('   áudio guardado para o !sf (1 min)')
+    }
+    await react(sock, msg, R.done)
+  } catch (e) {
+    logErr('Erro no !audio:', e.stack || e.message)
+    await react(sock, msg, R.error)
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
 }
 
 async function handleCut(sock, msg, chat, cmd) {
@@ -647,6 +699,11 @@ async function handle(sock, msg, cmd, arg = '') {
 
   if (cmd === '!corte' || cmd === '!cortesa') {
     await handleCut(sock, msg, chat, cmd)
+    return
+  }
+
+  if (cmd === '!audio') {
+    await handleAudio(sock, msg, chat)
     return
   }
 
@@ -807,7 +864,10 @@ async function updateYtdlp() {
     return
   }
   log(`🔄 Verificando atualização do yt-dlp (atual ${before})...`)
-  try {
+  const onTermux = !!process.env.PREFIX?.includes('com.termux')
+  if (onTermux) {
+    await run('pkg', ['upgrade', '-y', 'yt-dlp'], { timeout: 300_000 }).catch((e) => logErr('pkg upgrade yt-dlp falhou:', e.message))
+  } else try {
     await run(YTDLP, ['-U'], { timeout: 180_000 })
   } catch {
     const py = process.platform === 'win32' ? 'python' : 'python3'
@@ -1220,7 +1280,7 @@ async function start() {
           react(sock, msg, R.limit)
           continue
         }
-        const isCut = cmd === '!corte' || cmd === '!cortesa'
+        const isCut = cmd === '!corte' || cmd === '!cortesa' || cmd === '!audio'
         if (isCut && !owner && !cutAllowed(sender)) {
           log(`   ⛔ limite de ${CUT_LIMIT} cortes a cada 10 min atingido por ${sender.split('@')[0]}`)
           react(sock, msg, R.limit)
