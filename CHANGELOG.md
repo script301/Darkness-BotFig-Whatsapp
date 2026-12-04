@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.0
+- Estatísticas do dia e da semana (figurinhas, cortes, áudios e erros), no `!status` e no painel.
+- Painel web local: `http://localhost:8787`, mostra status, gráfico da semana e logs.
+- Backup automático para uma pasta do seu PC (ou de rede), quando ela estiver disponível. Console: `backup <pasta>`.
+- Backup pelo WhatsApp: `backup zap on` envia um arquivo `.tar.gz` com a sessão e os dados para o seu próprio chat, 1x por dia.
+- Painel corrigido: não trava mais e mostra o erro quando o status demora.
+- Painel ganhou botões: pausar, retomar, ping, reiniciar, atualizar (com aviso de atualização disponível/pendente), definir dono, cookies e grupo principal (escolhendo da lista de grupos do bot).
+
 ## 2.5.1
 - Instaladores (Termux, Linux e Windows) passam a instalar o yt-dlp e conferem as ferramentas no final.
 - No Termux, o yt-dlp é atualizado pelo `pkg`.

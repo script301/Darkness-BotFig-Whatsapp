@@ -19,6 +19,10 @@ import readline from 'node:readline/promises'
 import rlSimple from 'node:readline'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { T, R, KEYCAPS } from './texts.mjs'
+import { bump, flushStats, statsToday, statsWeek } from './stats.mjs'
+import { runBackup } from './backup.mjs'
+import { startPanel } from './panel.mjs'
+import util from 'node:util'
 
 const run = promisify(execFile)
 const AUTHOR = 'scriptnza'
@@ -32,6 +36,17 @@ const noisy = /^(Closing session|Removing old closed session|Decrypted message w
 for (const m of ['info', 'warn', 'log']) {
   const orig = console[m].bind(console)
   console[m] = (...a) => (typeof a[0] === 'string' && noisy.test(a[0]) ? undefined : orig(...a))
+}
+
+const LOGBUF = []
+const stripAnsi = (x) => x.replace(/\x1b\[[0-9;]*m/g, '')
+for (const [m, lvl] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error']]) {
+  const orig = console[m].bind(console)
+  console[m] = (...a) => {
+    LOGBUF.push({ t: Date.now(), l: lvl, m: stripAnsi(util.format(...a)) })
+    if (LOGBUF.length > 300) LOGBUF.shift()
+    return orig(...a)
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -50,6 +65,166 @@ let pairingNumber = ''
 let paused = false
 let queued = 0
 let schedulerTimer = null
+let backupTimer = null
+let ytdlpCache = { v: null, at: 0 }
+const DAY_MS_BACKUP = 24 * 60 * 60_000
+
+function todayText() {
+  const t = statsToday()
+  return `${t.figurinha || 0} figurinhas · ${t.figurinha_som || 0} com som · ${t.corte || 0} cortes · ${t.audio || 0} áudios · ${t.erro || 0} erros`
+}
+
+function cachedYtdlp() {
+  if (Date.now() - ytdlpCache.at > 10 * 60_000) {
+    ytdlpCache.at = Date.now()
+    ytdlpVersion().then((v) => { ytdlpCache.v = v || 'não instalado' })
+  }
+  return ytdlpCache.v || 'verificando…'
+}
+
+function backupLabel() {
+  const parts = []
+  if (config.backupPath) {
+    const last = config.lastBackupAt ? new Date(config.lastBackupAt).toLocaleString('pt-BR') : 'nunca'
+    parts.push(`${config.backupPath} (último: ${last})`)
+  }
+  if (config.backupZap) {
+    const lastZ = config.lastZapBackupAt ? new Date(config.lastZapBackupAt).toLocaleString('pt-BR') : 'nunca'
+    parts.push(`WhatsApp 1x/dia (último: ${lastZ})`)
+  }
+  return parts.length ? parts.join(' · ') : 'desligado'
+}
+
+async function backupNow(manual = false) {
+  if (!config.backupPath) return false
+  try {
+    const r = await runBackup(config.backupPath)
+    if (r.status === 'ok') {
+      config.lastBackupAt = Date.now()
+      saveConfig()
+      log(`💾 Backup salvo em ${r.target}`)
+      return true
+    }
+    if (manual) {
+      log(r.status === 'sem-marcador'
+        ? `💾 Pasta encontrada, mas falta o arquivo ${'.darkness-destino'} nela (crie um arquivo vazio com esse nome).`
+        : `💾 Destino indisponível: ${config.backupPath}. Confira se o PC está ligado e a pasta compartilhada.`)
+    }
+  } catch (e) {
+    logErr('Backup falhou:', e.message)
+  }
+  return false
+}
+
+function startBackupWatch() {
+  clearInterval(backupTimer)
+  const tick = () => {
+    if (config.backupPath && Date.now() - (config.lastBackupAt || 0) >= DAY_MS_BACKUP) backupNow()
+    if (config.backupZap && connState === 'open' && Date.now() - (config.lastZapBackupAt || 0) >= DAY_MS_BACKUP) sendBackupZap()
+  }
+  backupTimer = setInterval(tick, 30 * 60_000)
+  tick()
+}
+
+async function makeArchive() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const name = `darkness-backup-${stamp}.tar.gz`
+  const out = join(tmpdir(), `dk-${randomBytes(4).toString('hex')}.tar.gz`)
+  const files = ['auth', 'config.json', 'main-group.json', 'stats.json'].filter((f) => existsSync(f))
+  await run('tar', ['-czf', out, ...files], { timeout: 180_000 })
+  try {
+    return { name, buf: await readFile(out) }
+  } finally {
+    await rm(out, { force: true })
+  }
+}
+
+async function sendBackupZap(manual = false) {
+  if (!currentSock || connState !== 'open') {
+    if (manual) log('💾 Sem conexão agora. Tente quando o bot estiver online.')
+    return false
+  }
+  try {
+    const { name, buf } = await makeArchive()
+    const me = B.jidNormalizedUser(currentSock.user.id)
+    await currentSock.sendMessage(me, {
+      document: buf,
+      mimetype: 'application/gzip',
+      fileName: name,
+      caption: `💾 Backup do Darkness · ${new Date().toLocaleString('pt-BR')}`,
+    })
+    config.lastZapBackupAt = Date.now()
+    saveConfig()
+    log(`💾 Backup enviado no seu WhatsApp (${(buf.length / 1048576).toFixed(2)} MB)`)
+    return true
+  } catch (e) {
+    logErr('Backup no WhatsApp falhou:', e.stack || e.message)
+    if (manual) log(`💾 Não consegui gerar/enviar o backup: ${e.message}`)
+    return false
+  }
+}
+
+function startPanelServer() {
+  if (process.env.PANEL_OFF) return
+  const host = process.env.PANEL_HOST || config.panelHost || '127.0.0.1'
+  const port = Number(process.env.PANEL_PORT || config.panelPort || 8787)
+  const local = ['127.0.0.1', '::1', 'localhost'].includes(host)
+  let token = ''
+  if (!local) {
+    config.panelToken ||= randomBytes(4).toString('hex')
+    saveConfig()
+    token = config.panelToken
+  }
+  startPanel({
+    host,
+    port,
+    token,
+    log,
+    logErr,
+    getLogs: () => LOGBUF,
+    getGroups: async () => {
+      if (!currentSock) return []
+      try {
+        const map = await currentSock.groupFetchAllParticipating()
+        return Object.values(map).map((g) => ({ jid: g.id, name: g.subject || g.id }))
+      } catch {
+        return []
+      }
+    },
+    onAction: async (action, payload) => {
+      switch (action) {
+        case 'dono': return setOwner(payload?.value)
+        case 'cookies': return setCookies(payload?.value)
+        case 'grupo': return payload?.jid ? setMainGroupByJid(payload.jid) : setMainGroupFromLast()
+        case 'pausar': return doPause()
+        case 'retomar': return doResume()
+        case 'reiniciar': return doRestart()
+        case 'atualizar': return doUpdateCheck()
+        case 'ping': return await doPing()
+        default: return { ok: false, msg: 'Ação desconhecida' }
+      }
+    },
+    getStatus: async () => ({
+      conn: connState,
+      uptime: uptime(),
+      version: VERSION,
+      commit: process.env.BOT_COMMIT || 'sem git',
+      ram: `${Math.round(process.memoryUsage().rss / 1048576)}MB`,
+      free: `${Math.round(freemem() / 1048576)}MB`,
+      queued,
+      paused,
+      group: mainGroup ? mainGroup.name : 'nenhum',
+      ytdlp: cachedYtdlp(),
+      backup: backupLabel(),
+      ping: lastPingOk ? `${Math.round((Date.now() - lastPingOk) / 1000)}s atrás` : 'ainda não',
+      stats: { today: statsToday(), week: statsWeek(7) },
+      owner: config.owner ? `+${config.owner}` : '',
+      cookies: cookiesPath() || '',
+      mainGroupJid: mainGroup ? mainGroup.jid : '',
+      update: await gitUpdateState(),
+    }),
+  })
+}
 const QUEUE_LIMIT = 10
 const CUT_LIMIT = 3
 const CUT_WINDOW_MS = 10 * 60_000
@@ -60,7 +235,7 @@ const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
 
-const VERSION = '2.5.1'
+const VERSION = '2.6.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -348,6 +523,7 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated) {
 
   log(`📤 Enviando figurinha com áudio (id ${message.key.id})`)
   await sock.relayMessage(chat, content, { messageId: message.key.id })
+  bump('figurinha_som')
   log('✅ Figurinha com áudio enviada')
 }
 
@@ -617,6 +793,7 @@ async function handleAudio(sock, msg, chat) {
     if (!file) throw new Error('DOWNLOAD_VAZIO')
     const buf = await readFile(join(dir, file))
     await sock.sendMessage(chat, { audio: buf, mimetype: 'audio/mpeg' })
+    bump('audio')
     const ogg = await toOgg(buf, 10).catch(() => null)
     if (ogg) {
       const keys = chatKeys(msg)
@@ -627,6 +804,7 @@ async function handleAudio(sock, msg, chat) {
     }
     await react(sock, msg, R.done)
   } catch (e) {
+    bump('erro')
     logErr('Erro no !audio:', e.stack || e.message)
     await react(sock, msg, R.error)
   } finally {
@@ -675,10 +853,12 @@ async function handleCut(sock, msg, chat, cmd) {
     } else {
       await sock.sendMessage(chat, { sticker })
     }
+    bump('corte')
     log('✅ Corte enviado')
     await react(sock, msg, '✅')
     if (note) log(note.trim())
   } catch (e) {
+    bump('erro')
     logErr('Erro no corte:', e.stack || e.message)
     await react(sock, msg, '❌')
     let text = 'Não consegui baixar esse trecho. Confira o link e o tempo.'
@@ -754,6 +934,7 @@ async function handle(sock, msg, cmd, arg = '') {
       }
       const sticker = await makeSticker(buffer, isVideo)
       await sock.sendMessage(chat, { sticker })
+      bump('figurinha')
       log('✅ Figurinha normal enviada')
       await react(sock, msg, '✅')
       return
@@ -819,6 +1000,7 @@ async function handle(sock, msg, cmd, arg = '') {
       await react(sock, msg, '✅')
     }
   } catch (e) {
+    bump('erro')
     logErr('Erro ao processar comando:', e.stack || e.message)
     const heavy = e.message === 'GRANDE_DEMAIS'
     if (!heavy && chat !== mainGroup?.jid) await notifyError(cmd, e)
@@ -1012,6 +1194,8 @@ async function handleAdmin(sock, msg, cmd, text) {
         paused,
         group: mainGroup ? mainGroup.name : 'nenhum',
         ytdlp: (await ytdlpVersion()) || 'não instalado',
+        today: todayText(),
+        backup: backupLabel(),
       }),
     })
   } else if (cmd === '!pausar') {
@@ -1174,6 +1358,7 @@ async function start() {
         startConsole()
         startScheduler()
         scheduleYtdlp()
+        startBackupWatch()
       }
     }
     if (connection === 'close') {
@@ -1317,6 +1502,110 @@ async function start() {
 }
 
 let consoleStarted = false
+
+function setOwner(numRaw) {
+  const num = String(numRaw || '').replace(/\D/g, '')
+  if (num.length < 10 || num.length > 15) return { ok: false, msg: 'Número inválido. Use DDI+DDD+número, ex.: 5511999999999' }
+  config.owner = num
+  delete config.ownerLid
+  saveConfig()
+  log(`👑 Dono definido: +${num}`)
+  return { ok: true, msg: `Dono definido: +${num}` }
+}
+
+function setCookies(argRaw) {
+  const arg = String(argRaw || '').trim().replace(/^["']|["']$/g, '')
+  if (!arg) return { ok: true, msg: cookiesPath() ? `Cookies: ${cookiesPath()}` : 'Nenhum cookies configurado.' }
+  if (['off', 'desligar', 'remover'].includes(arg.toLowerCase())) {
+    delete config.cookiesPath
+    saveConfig()
+    log('🍪 Cookies removidos')
+    return { ok: true, msg: 'Cookies removidos' }
+  }
+  const p = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
+  if (!existsSync(p)) return { ok: false, msg: `Arquivo não encontrado: ${p}` }
+  config.cookiesPath = p
+  saveConfig()
+  log(`🍪 Cookies definidos: ${p}`)
+  return { ok: true, msg: `Cookies definidos: ${p}` }
+}
+
+async function setMainGroupByJid(jid) {
+  if (!currentSock) return { ok: false, msg: 'Bot ainda não conectou.' }
+  let name = jid
+  try {
+    name = (await currentSock.groupMetadata(jid)).subject || name
+  } catch (e) {
+    return { ok: false, msg: `Não consegui ler esse grupo: ${e.message}` }
+  }
+  mainGroup = { jid, name }
+  saveMainGroup()
+  log(`⭐ Grupo principal definido: ${name}`)
+  await currentSock.sendMessage(jid, { text: T.mainGroupSet }).catch(() => {})
+  return { ok: true, msg: `Grupo principal definido: ${name}` }
+}
+
+async function setMainGroupFromLast() {
+  if (!lastGroup) return { ok: false, msg: 'Nenhum grupo recebeu mensagem ainda. Mande algo no grupo e tente de novo.' }
+  return setMainGroupByJid(lastGroup.jid)
+}
+
+function doPause() {
+  paused = true
+  log('⏸️  Bot pausado')
+  return { ok: true, msg: 'Bot pausado' }
+}
+function doResume() {
+  paused = false
+  log('▶️  Bot retomado')
+  return { ok: true, msg: 'Bot retomado' }
+}
+function doRestart() {
+  if (!process.send) return { ok: false, msg: 'Inicie com npm start para poder reiniciar sozinho.' }
+  log('🔄 Reiniciando...')
+  process.send({ type: 'restart' })
+  return { ok: true, msg: 'Reiniciando...' }
+}
+function doUpdateCheck() {
+  const ok = requestUpdate()
+  return { ok, msg: ok ? 'Procurando atualização...' : 'Inicie com npm start para atualizar sozinho.' }
+}
+async function doPing() {
+  const ms = await pingServer()
+  return { ok: ms !== null, msg: ms === null ? 'Sem resposta do servidor' : `${ms} ms` }
+}
+
+async function gitUpdateState() {
+  if (!process.env.BOT_COMMIT) return { state: 'sem-git' }
+  try {
+    await run('git', ['rev-parse', '--is-inside-work-tree'], { timeout: 10_000 })
+  } catch {
+    return { state: 'sem-git' }
+  }
+  try {
+    await run('git', ['fetch', '--quiet'], { timeout: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+  } catch {
+    return { state: 'offline' }
+  }
+  const head = (r) => r.stdout.trim()
+  const local = head(await run('git', ['rev-parse', 'HEAD'], { timeout: 10_000 }))
+  let remote
+  try {
+    remote = head(await run('git', ['rev-parse', '@{u}'], { timeout: 10_000 }))
+  } catch {
+    return { state: 'sem-upstream' }
+  }
+  if (local === remote) return { state: 'atualizado' }
+  const dirty = head(await run('git', ['status', '--porcelain', '--untracked-files=no'], { timeout: 10_000 }))
+  if (dirty) return { state: 'pendente-local', local: local.slice(0, 7), remote: remote.slice(0, 7) }
+  try {
+    await run('git', ['merge-base', '--is-ancestor', local, remote], { timeout: 10_000 })
+  } catch {
+    return { state: 'divergente' }
+  }
+  return { state: 'disponivel', local: local.slice(0, 7), remote: remote.slice(0, 7) }
+}
+
 function startConsole() {
   if (consoleStarted) return
   consoleStarted = true
@@ -1324,81 +1613,68 @@ function startConsole() {
   rl.on('line', async (line) => {
     const raw = line.trim()
     if (raw.toLowerCase().startsWith('cookies')) {
-      const arg = raw.slice(7).trim().replace(/^["']|["']$/g, '')
-      if (!arg) {
-        const cur = cookiesPath()
-        log(cur ? `🍪 Cookies: ${cur}` : "🍪 Nenhum cookies configurado. Use: cookies <caminho do arquivo>")
+      log(setCookies(raw.slice(7)).msg)
+      return
+    }
+    if (raw.toLowerCase() === 'backup' || raw.toLowerCase().startsWith('backup ')) {
+      const arg = raw.slice(6).trim().replace(/["']/g, '')
+      if (arg.toLowerCase().startsWith('zap')) {
+        const opt = arg.slice(3).trim().toLowerCase()
+        if (opt === 'off') {
+          config.backupZap = false
+          saveConfig()
+          log('💾 Backup por WhatsApp desligado')
+          return
+        }
+        if (opt === 'on') {
+          config.backupZap = true
+          saveConfig()
+          log('💾 Backup por WhatsApp ligado (1x por dia)')
+        }
+        await sendBackupZap(true)
         return
       }
-      if (['off', 'desligar', 'remover'].includes(arg.toLowerCase())) {
-        delete config.cookiesPath
+      if (arg === 'off') {
+        delete config.backupPath
         saveConfig()
-        log('🍪 Cookies removidos')
+        log('💾 Backup desligado')
         return
       }
-      const p = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
-      if (!existsSync(p)) {
-        log(`⚠️  Arquivo não encontrado: ${p}`)
+      if (arg) {
+        config.backupPath = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
+        saveConfig()
+        log(`💾 Destino do backup: ${config.backupPath}`)
+      }
+      if (!config.backupPath) {
+        log('💾 Sem destino. Use: backup <pasta>  (ex.: backup /mnt/pc/darkness)')
         return
       }
-      config.cookiesPath = p
-      saveConfig()
-      log(`🍪 Cookies definidos: ${p}`)
+      log('💾 Fazendo backup agora...')
+      await backupNow(true)
       return
     }
     if (raw.toLowerCase().startsWith('dono')) {
-      const num = raw.slice(4).replace(/\D/g, '')
-      if (!num) {
-        log(config.owner ? `👑 Dono: +${config.owner}` : '👑 Dono não definido. Use: dono <número com DDI+DDD>')
-        return
-      }
-      if (num.length < 10 || num.length > 15) {
-        log('⚠️  Número inválido. Use DDI+DDD+número, ex.: dono 5511999999999')
-        return
-      }
-      config.owner = num
-      delete config.ownerLid
-      saveConfig()
-      log(`👑 Dono definido: +${num}`)
+      log(setOwner(raw.slice(4)).msg)
       return
     }
     const c = raw.toLowerCase()
     if (!c) return
     if (c === 'grupo') {
-      if (!lastGroup) {
-        log('⚠️  Nenhum grupo recebeu mensagem ainda. Mande algo no grupo e digite de novo.')
-        return
-      }
-      let name = lastGroup.jid
-      try {
-        name = (await currentSock.groupMetadata(lastGroup.jid)).subject || name
-      } catch {}
-      mainGroup = { jid: lastGroup.jid, name }
-      saveMainGroup()
-      log(`⭐ Grupo principal definido: ${name}`)
-      await currentSock.sendMessage(mainGroup.jid, { text: T.mainGroupSet }).catch(() => {})
+      log((await setMainGroupFromLast()).msg)
     } else if (c === 'pausar') {
-      paused = true
-      log('⏸️  Bot pausado')
+      doPause()
     } else if (c === 'retomar') {
-      paused = false
-      log('▶️  Bot retomado')
+      doResume()
     } else if (c === 'reiniciar') {
-      if (process.send) {
-        log('🔄 Reiniciando...')
-        process.send({ type: 'restart' })
-      } else {
-        log('Inicie com npm start para poder reiniciar sozinho.')
-      }
+      log(doRestart().msg)
     } else if (c === 'ping') {
-      const ms = await pingServer()
-      log(ms === null ? '🏓 Sem resposta do servidor' : `🏓 ${ms} ms`)
+      log((await doPing()).msg)
     } else if (c === 'menu') {
       console.log('\n' + menuText().replace(/[*_]/g, '') + '\n')
     } else if (c === 'status') {
       printHealth()
     } else if (c === 'atualizar') {
-      requestUpdate()
+      log(doUpdateCheck().msg)
     } else if (c === 'ajuda' || c === 'help') {
       console.log(T.consoleHelp)
       log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
@@ -1436,6 +1712,7 @@ function markSyncing(count = 1) {
 async function shutdown(sig) {
   if (shuttingDown) return
   shuttingDown = true
+  flushStats()
   log(`🔴 Desligando (${sig})...`)
   const text = sig === 'update' ? T.updating : sig === 'restart' ? T.restarting : T.offline(uptime())
   await Promise.race([notify(text), sleep(4000)])
@@ -1453,4 +1730,5 @@ process.on('uncaughtException', (e) => logErr('uncaughtException:', e?.stack || 
 printBanner()
 await checkTools()
 patchEncoder()
+startPanelServer()
 start()
