@@ -143,7 +143,7 @@ function launch(updatedTag = '') {
   const proc = spawn(process.execPath, [`--max-old-space-size=${process.env.BOT_MAX_MB || 384}`, ENTRY], {
     cwd: dir,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-    env: { ...process.env, BOT_COMMIT: currentCommit, BOT_UPDATED: updatedTag, BOT_CHANGES: notes },
+    env: { ...process.env, PANEL_HOST: '0.0.0.0', BOT_COMMIT: currentCommit, BOT_UPDATED: updatedTag, BOT_CHANGES: notes },
   })
   child = proc
   proc.on('message', (m) => {
