@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { networkInterfaces } from 'node:os'
 
 const PAGE = `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
@@ -157,7 +158,14 @@ document.getElementById('b-grupo').onclick=function(){
 </script>
 </body></html>`
 
-const LOOPBACK = ['127.0.0.1', '::1', 'localhost']
+function lanIp() {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const i of list || []) {
+      if (i.family === 'IPv4' && !i.internal) return i.address
+    }
+  }
+  return null
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -230,10 +238,10 @@ export function startPanel({ host, port, token, getStatus, getLogs, getGroups, o
   })
   server.on('error', (e) => logErr(`Painel não abriu em ${host}:${port}: ${e.message}`))
   server.listen(port, host, () => {
-    const local = LOOPBACK.includes(host)
-    const url = `http://${local ? 'localhost' : host}:${port}/${token ? `?t=${token}` : ''}`
-    log(`🖥️  Painel: ${url}`)
-    if (!local) log('   (aberto na rede: só quem tem o link com o token vê)')
+    const suffix = token ? `/?t=${token}` : '/'
+    log(`🖥️  Painel no PC: http://${lanIp() || 'IP-DO-CELULAR'}:${port}${suffix}`)
+    log(`   Painel no celular: http://localhost:${port}${suffix}`)
+    if (token) log('   (acesso pela rede exige o token no link)')
   })
   return server
 }

@@ -166,11 +166,11 @@ async function sendBackupZap(manual = false) {
 
 function startPanelServer() {
   if (process.env.PANEL_OFF) return
-  const host = process.env.PANEL_HOST || config.panelHost || '127.0.0.1'
+  const host = process.env.PANEL_HOST || config.panelHost || '0.0.0.0'
   const port = Number(process.env.PANEL_PORT || config.panelPort || 8787)
-  const local = ['127.0.0.1', '::1', 'localhost'].includes(host)
+  const onlyThisDevice = ['127.0.0.1', '::1', 'localhost'].includes(host)
   let token = ''
-  if (!local) {
+  if (!onlyThisDevice) {
     config.panelToken ||= randomBytes(4).toString('hex')
     saveConfig()
     token = config.panelToken
@@ -233,9 +233,9 @@ const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio'])
-const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin'])
+const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite'])
 
-const VERSION = '2.6.0'
+const VERSION = '2.7.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -1218,6 +1218,16 @@ async function handleAdmin(sock, msg, cmd, text) {
     process.send({ type: 'restart' })
   } else if (cmd === '!admin') {
     await sock.sendMessage(chat, { text: T.adminMenu })
+  } else if (cmd === '!limite') {
+    const opt = (args[0] || '').toLowerCase()
+    if (opt === 'off' || opt === 'on') {
+      config.noCutLimit = opt === 'off'
+      saveConfig()
+      log(config.noCutLimit ? '🔓 Limite de cortes/áudios desativado' : '🔒 Limite de cortes/áudios ativado (3 a cada 10 min)')
+      await react(sock, msg, R.done)
+    } else {
+      await react(sock, msg, R.usage)
+    }
   } else if (cmd === '!grupo') {
     await handleGroupSchedule(sock, msg, chat, args)
   }
@@ -1466,7 +1476,7 @@ async function start() {
           continue
         }
         const isCut = cmd === '!corte' || cmd === '!cortesa' || cmd === '!audio'
-        if (isCut && !owner && !cutAllowed(sender)) {
+        if (isCut && !owner && !config.noCutLimit && !cutAllowed(sender)) {
           log(`   ⛔ limite de ${CUT_LIMIT} cortes a cada 10 min atingido por ${sender.split('@')[0]}`)
           react(sock, msg, R.limit)
           continue
@@ -1661,6 +1671,10 @@ function startConsole() {
     if (!c) return
     if (c === 'grupo') {
       log((await setMainGroupFromLast()).msg)
+    } else if (c === 'limite on' || c === 'limite off') {
+      config.noCutLimit = c === 'limite off'
+      saveConfig()
+      log(config.noCutLimit ? '🔓 Limite de cortes/áudios desativado' : '🔒 Limite de cortes/áudios ativado (3 a cada 10 min)')
     } else if (c === 'pausar') {
       doPause()
     } else if (c === 'retomar') {

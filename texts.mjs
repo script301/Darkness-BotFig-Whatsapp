@@ -107,6 +107,7 @@ export const T = {
     '▫️ *!status* — conexão, memória e fila',
     '▫️ *!grupo 23:00 07:00* — fecha e abre este grupo todo dia',
     '▫️ *!grupo off* — desativa o horário',
+    '▫️ *!limite off* / *!limite on* — desliga ou liga o limite de cortes e áudios',
   ].join('\n'),
 
   consoleHelp: [
@@ -121,6 +122,7 @@ export const T = {
     '  ping          testa a conexão com o WhatsApp',
     '  status        conexão, memória e fila',
     '  cookies       define o arquivo de cookies (cookies <caminho>)',
+    '  limite on/off  liga ou desliga o limite de cortes e áudios',
     '  backup        salva cópia em pasta (backup <pasta>) ou manda no WhatsApp (backup zap on)',
     '  menu          mostra o menu',
     '',

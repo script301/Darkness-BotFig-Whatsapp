@@ -1,12 +1,17 @@
 # Changelog
 
+## 2.7.0
+- Painel com botões: pausar, retomar, ping, reiniciar e atualizar, com aviso de atualização disponível ou pendente.
+- Painel com configurações: dono, cookies e grupo principal (escolhido numa lista dos grupos do bot).
+- Painel abre na rede por padrão (`0.0.0.0`), com token. O log mostra o link para o PC e para o celular.
+- `!limite on` / `!limite off` (dono) liga ou desliga o limite de cortes e áudios. Também funciona no console.
+
 ## 2.6.0
 - Estatísticas do dia e da semana (figurinhas, cortes, áudios e erros), no `!status` e no painel.
 - Painel web local: `http://localhost:8787`, mostra status, gráfico da semana e logs.
 - Backup automático para uma pasta do seu PC (ou de rede), quando ela estiver disponível. Console: `backup <pasta>`.
 - Backup pelo WhatsApp: `backup zap on` envia um arquivo `.tar.gz` com a sessão e os dados para o seu próprio chat, 1x por dia.
 - Painel corrigido: não trava mais e mostra o erro quando o status demora.
-- Painel ganhou botões: pausar, retomar, ping, reiniciar, atualizar (com aviso de atualização disponível/pendente), definir dono, cookies e grupo principal (escolhendo da lista de grupos do bot).
 
 ## 2.5.1
 - Instaladores (Termux, Linux e Windows) passam a instalar o yt-dlp e conferem as ferramentas no final.
