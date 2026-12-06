@@ -61,6 +61,8 @@ Todas as figurinhas saem com o autor **scriptnza**.
 | `!corte <link> <início> <fim>` | Figurinha sem som de um trecho (ex.: `!corte <link> 2.05 2.25`) |
 | `!cortesa` | Mesmo que `!corte`, com o som do trecho |
 | `!menu` | Mostra os comandos e o tempo ativo |
+| `!legenda <fonte> <top\|center\|bottom> <texto>` | Escreve um texto na figurinha (marque a foto, vídeo ou figurinha). Ex.: `!legenda 2 center aquele cara` |
+| `!fontes` | Lista as fontes disponíveis na pasta `fonts/` |
 
 Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
 
@@ -69,6 +71,14 @@ Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
 1. Marque a foto, vídeo, GIF ou figurinha com `!sf`
 2. Marque o áudio com `!sf` (ou um vídeo com `!sf som`)
 3. A ordem tanto faz. O bot guarda a primeira parte por até 1 minuto
+
+---
+
+## 🔤 Legendas
+
+Coloque seus arquivos `.ttf` ou `.otf` na pasta `fonts/` do bot (ela é criada sozinha ao ligar). Eles não vão para o Git, porque cada fonte tem sua licença.
+
+Use `!fontes` para ver a lista numerada e `!legenda <número> <posição> <texto>` para criar a figurinha. Posições: `top` (em cima), `center` (no meio) e `bottom` (embaixo, padrão).
 
 ---
 
@@ -85,6 +95,9 @@ Os comandos podem ir na **legenda** da mídia ou como **resposta** a ela.
 | `pausar` / `retomar` | Pausa ou volta a atender os pedidos |
 | `reiniciar` | Reinicia o bot |
 | `ping` / `status` | Testa a conexão / mostra conexão, memória e fila |
+| `alerta <tópico>` / `alerta off` | Notificação no celular (app ntfy) quando o bot fica 5 min fora do ar |
+| `limite on` / `limite off` | Liga ou desliga o limite de cortes e áudios |
+| `backup <pasta>` / `backup zap on` | Backup em uma pasta ou no seu WhatsApp, 1x por dia |
 | `ajuda` | Lista os comandos |
 
 O grupo principal fica salvo em `main-group.json`.
@@ -244,6 +257,31 @@ darkness/
 ├── auth/                # sessão do WhatsApp (gerada, não vai pro Git)
 └── main-group.json      # grupo principal (gerado, não vai pro Git)
 ```
+
+---
+
+## 🖥️ Painel web
+
+Ao ligar o bot, o painel abre na porta **8787**. O log mostra os dois endereços:
+
+- **No celular:** `http://localhost:8787`
+- **No PC (mesma rede Wi-Fi):** `http://IP-DO-APARELHO:8787/?t=TOKEN`
+
+O acesso pela rede exige o token que aparece no link. Ele é gerado sozinho e fica salvo em `config.json`. Para mudar a porta, use `PANEL_PORT`. Para só permitir o próprio aparelho, use `PANEL_HOST=127.0.0.1`. Para desligar o painel, use `PANEL_OFF=1`.
+
+## 🚨 Alerta de queda (opcional)
+
+Quando a internet cai, o WhatsApp também cai, então o bot não consegue avisar por ele. Para ser avisado mesmo assim:
+
+1. Instale o app **ntfy** no celular.
+2. Escolha um nome de tópico difícil de adivinhar, por exemplo `darkness-x7k2-prive`.
+3. Assine esse tópico no app e, no console do bot, digite `alerta darkness-x7k2-prive`.
+
+Se o bot ficar 5 minutos sem conexão, você recebe a notificação. Ao voltar, chega outra notificação e uma mensagem no seu WhatsApp. Se a internet estiver fora, o aviso só sai quando ela voltar.
+
+## 🧹 Limpeza
+
+Uma vez por dia, o bot apaga arquivos temporários de cortes, áudios e legendas com mais de 6 horas. Nada da pasta `auth/`, da configuração ou das estatísticas é apagado.
 
 ---
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0
+- Figurinha com legenda: `!legenda <fonte> <top|center|bottom> texto`, com as fontes da pasta `fonts/` listadas por `!fontes`.
+- Alerta de queda: `alerta <tópico>` no console manda uma notificação (ntfy) quando o bot fica 5 min fora do ar, e avisa no seu WhatsApp quando volta.
+- Limpeza automática de arquivos temporários antigos, uma vez por dia.
+
 ## 2.7.0
 - Painel com botões: pausar, retomar, ping, reiniciar e atualizar, com aviso de atualização disponível ou pendente.
 - Painel com configurações: dono, cookies e grupo principal (escolhido numa lista dos grupos do bot).

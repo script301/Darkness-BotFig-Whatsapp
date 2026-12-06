@@ -10,7 +10,8 @@ import pino from 'pino'
 import webp from 'node-webpmux'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { writeFile, readFile, rm, mkdtemp, readdir } from 'node:fs/promises'
+import { writeFile, readFile, rm, mkdtemp, readdir, stat } from 'node:fs/promises'
+import { readdirSync, mkdirSync } from 'node:fs'
 import { existsSync } from 'node:fs'
 import { tmpdir, homedir, freemem } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -65,6 +66,65 @@ let pairingNumber = ''
 let paused = false
 let queued = 0
 let schedulerTimer = null
+let downSince = 0
+let downAlerted = false
+const DOWN_ALERT_MS = 5 * 60_000
+
+async function ntfy(title, body) {
+  if (!config.ntfyTopic) return
+  try {
+    await fetch(`https://ntfy.sh/${encodeURIComponent(config.ntfyTopic)}`, {
+      method: 'POST',
+      headers: { Title: title, Priority: 'high', Tags: 'warning' },
+      body,
+    })
+  } catch (e) {
+    logErr('Alerta (ntfy) não enviado (sem internet?):', e.message)
+  }
+}
+
+function markDown() {
+  if (!downSince) downSince = Date.now()
+  setTimeout(() => {
+    if (connState !== 'open' && downSince && !downAlerted) {
+      downAlerted = true
+      log('🚨 Bot fora do ar há 5 min. Enviando alerta.')
+      ntfy('Darkness offline', 'O bot está sem conexão há 5 minutos.')
+    }
+  }, DOWN_ALERT_MS).unref()
+}
+
+async function markUp(sock) {
+  if (!downSince) return
+  const mins = Math.round((Date.now() - downSince) / 60_000)
+  if (downAlerted) await ntfy('Darkness online', `O bot voltou depois de ${mins} min.`)
+  if (mins >= 5) {
+    const me = B.jidNormalizedUser(sock.user.id)
+    await sock.sendMessage(me, { text: `🟢 *Darkness voltou* depois de ${mins} min fora do ar.` }).catch(() => {})
+  }
+  downSince = 0
+  downAlerted = false
+}
+
+async function cleanupTemp() {
+  const limit = Date.now() - 6 * 60 * 60_000
+  let removed = 0
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    if (!/^(dl|au|lg|dk)-/.test(name)) continue
+    const p = join(tmpdir(), name)
+    const st = await stat(p).catch(() => null)
+    if (st && st.mtimeMs < limit) {
+      await rm(p, { recursive: true, force: true }).catch(() => {})
+      removed++
+    }
+  }
+  if (removed) log(`🧹 Limpeza: ${removed} arquivo(s) temporário(s) antigo(s) removido(s)`)
+}
+
+function startCleanup() {
+  cleanupTemp()
+  setInterval(cleanupTemp, DAY_MS).unref()
+}
 let backupTimer = null
 let ytdlpCache = { v: null, at: 0 }
 const DAY_MS_BACKUP = 24 * 60 * 60_000
@@ -232,10 +292,10 @@ const DAY_MS = 24 * 60 * 60_000
 const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
-const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio'])
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!fontes'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite'])
 
-const VERSION = '2.7.0'
+const VERSION = '2.8.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -529,7 +589,7 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated) {
 
 const tmp = (ext) => join(tmpdir(), `${randomBytes(6).toString('hex')}.${ext}`)
 
-async function toWebp(buffer, isVideo) {
+async function toWebp(buffer, isVideo, overlay = '') {
   const inp = tmp(isVideo ? 'mp4' : 'jpg')
   const out = tmp('webp')
   await writeFile(inp, buffer)
@@ -546,7 +606,7 @@ async function toWebp(buffer, isVideo) {
       const { q, fps, t, sz = 512 } = ladder[i]
       const vf =
         `fps=${fps},scale=${sz}:${sz}:force_original_aspect_ratio=increase,` +
-        `crop=${sz}:${sz},setsar=1,format=yuva420p`
+        `crop=${sz}:${sz},setsar=1,${overlay ? overlay + ',' : ''}format=yuva420p`
       const args = ['-y', '-i', inp, '-vf', vf, '-an', '-vcodec', 'libwebp',
         '-lossless', '0', '-q:v', String(q), '-compression_level', i >= 2 ? '6' : '4',
         '-loop', '0', '-preset', 'default']
@@ -646,8 +706,8 @@ async function addMeta(webpBuf) {
   return await img.save(null)
 }
 
-async function makeSticker(buffer, isVideo) {
-  const w = await toWebp(buffer, isVideo)
+async function makeSticker(buffer, isVideo, overlay = '') {
+  const w = await toWebp(buffer, isVideo, overlay)
   const out = await addMeta(w)
   out.stickerSeconds = w.stickerSeconds
   return out
@@ -750,7 +810,7 @@ async function downloadSection(url, start, end) {
   }
 }
 const busy = new Set()
-const LOCKED_COMMANDS = new Set(['!s', '!sa'])
+const LOCKED_COMMANDS = new Set(['!s', '!sa', '!legenda'])
 const seen = new Set()
 function isDuplicate(msg) {
   const id = `${msg.key.remoteJid}:${msg.key.id}`
@@ -758,6 +818,90 @@ function isDuplicate(msg) {
   seen.add(id)
   if (seen.size > 500) seen.delete(seen.values().next().value)
   return false
+}
+
+const FONTS_DIR = './fonts'
+const POS_MAP = { top: 'top', cima: 'top', center: 'center', centro: 'center', meio: 'center', bottom: 'bottom', baixo: 'bottom', embaixo: 'bottom' }
+
+function listFonts() {
+  try {
+    return readdirSync(FONTS_DIR).filter((f) => /\.(ttf|otf)$/i.test(f)).sort()
+  } catch {
+    return []
+  }
+}
+
+function fontsText() {
+  const fonts = listFonts()
+  if (!fonts.length) return '🔤 *Nenhuma fonte encontrada.*\nColoque arquivos .ttf ou .otf na pasta *fonts/* do bot.'
+  return [
+    '🔤 *Fontes disponíveis*',
+    ...fonts.map((f, i) => `${i + 1}. ${f.replace(/\.(ttf|otf)$/i, '')}`),
+    '',
+    'Use: *!legenda <número> <top|center|bottom> <texto>*',
+  ].join('\n')
+}
+
+const ffPath = (p) => resolve(p).replace(/\\/g, '/').replace(/:/g, '\\:')
+
+function overlayFilter(fontFile, textFile, pos) {
+  const y = pos === 'top' ? 'h*0.06' : pos === 'bottom' ? 'h-text_h-h*0.06' : '(h-text_h)/2'
+  return `drawtext=fontfile='${ffPath(fontFile)}':textfile='${ffPath(textFile)}':fontsize=h*0.09:fontcolor=white:borderw=4:bordercolor=black:line_spacing=6:x=(w-text_w)/2:y=${y}`
+}
+
+function wrapText(t, max = 16) {
+  const words = t.replace(/\s+/g, ' ').trim().split(' ')
+  const lines = []
+  let cur = ''
+  for (const w of words) {
+    if (cur && (cur + ' ' + w).length > max) {
+      lines.push(cur)
+      cur = w
+    } else {
+      cur = (cur + ' ' + w).trim()
+    }
+  }
+  if (cur) lines.push(cur)
+  return lines.join('\n')
+}
+
+async function handleLegenda(sock, msg, chat) {
+  const raw = getText(normalizeMessageContent(msg.message)).trim()
+  const m = raw.match(/^!legenda\s*(\d+)?\s*(top|cima|center|centro|meio|bottom|baixo|embaixo)?\s*([\s\S]*)$/i)
+  const fontNum = m && m[1] ? Number(m[1]) : 1
+  const pos = POS_MAP[((m && m[2]) || 'bottom').toLowerCase()]
+  const textRaw = ((m && m[3]) || '').trim()
+  const media = findMedia(msg)
+  if (!media || media.kind === 'audioMessage' || !textRaw) {
+    log('   !legenda: falta a mídia ou o texto')
+    await react(sock, msg, R.usage)
+    return
+  }
+  const fonts = listFonts()
+  const font = fonts[fontNum - 1]
+  if (!font) {
+    log(`   !legenda: fonte ${fontNum} não existe (use !fontes)`)
+    await react(sock, msg, R.usage)
+    return
+  }
+  await react(sock, msg, R.working)
+  const dir = await mkdtemp(join(tmpdir(), 'lg-'))
+  try {
+    const textFile = join(dir, 'texto.txt')
+    await writeFile(textFile, wrapText(textRaw), 'utf8')
+    const overlay = overlayFilter(join(FONTS_DIR, font), textFile, pos)
+    const buffer = await downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+    const sticker = await makeSticker(buffer, media.kind === 'videoMessage', overlay)
+    await sock.sendMessage(chat, { sticker })
+    bump('figurinha')
+    log(`✅ Figurinha com legenda (${font}, ${pos})`)
+    await react(sock, msg, R.done)
+  } catch (e) {
+    logErr('Erro na legenda:', e.stack || e.message)
+    await react(sock, msg, R.error)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
 
 async function handleAudio(sock, msg, chat) {
@@ -884,6 +1028,16 @@ async function handle(sock, msg, cmd, arg = '') {
 
   if (cmd === '!audio') {
     await handleAudio(sock, msg, chat)
+    return
+  }
+
+  if (cmd === '!fontes') {
+    await sock.sendMessage(chat, { text: fontsText() })
+    return
+  }
+
+  if (cmd === '!legenda') {
+    await handleLegenda(sock, msg, chat)
     return
   }
 
@@ -1359,6 +1513,7 @@ async function start() {
     }
     if (connection === 'open') {
       log('✅ Bot online!')
+      markUp(sock)
       startWatchdog()
       await sleep(1500)
       if (!wasOnlineBefore) {
@@ -1369,11 +1524,13 @@ async function start() {
         startScheduler()
         scheduleYtdlp()
         startBackupWatch()
+        startCleanup()
       }
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
       logErr(`Conexão fechada (código ${code}): ${lastDisconnect?.error?.message}`)
+      if (!shuttingDown) markDown()
       if (shuttingDown) return
       if (code === DisconnectReason.loggedOut) {
         log('Deslogado. Apague a pasta ./auth e rode de novo.')
@@ -1489,7 +1646,8 @@ async function start() {
         const valid = (media && (
           (cmd === '!s' && ['imageMessage', 'videoMessage'].includes(media.kind)) ||
           (cmd === '!sa' && media.kind === 'videoMessage') ||
-          cmd === '!sf'
+          cmd === '!sf' ||
+          cmd === '!legenda'
         )) || (isCut && SUPPORTED.test(text.split(/\s+/)[1] || ''))
         queued++
         const position = queued
@@ -1663,6 +1821,23 @@ function startConsole() {
       await backupNow(true)
       return
     }
+    if (raw.toLowerCase().startsWith('alerta')) {
+      const arg = raw.slice(7).trim()
+      if (!arg) {
+        log(config.ntfyTopic ? `🚨 Alerta ligado (tópico: ${config.ntfyTopic})` : '🚨 Alerta desligado. Use: alerta <tópico-do-ntfy>')
+        return
+      }
+      if (arg.toLowerCase() === 'off') {
+        delete config.ntfyTopic
+        saveConfig()
+        log('🚨 Alerta desligado')
+        return
+      }
+      config.ntfyTopic = arg
+      saveConfig()
+      log(`🚨 Alerta ligado. Assine o tópico "${arg}" no app ntfy do seu celular.`)
+      return
+    }
     if (raw.toLowerCase().startsWith('dono')) {
       log(setOwner(raw.slice(4)).msg)
       return
@@ -1743,6 +1918,7 @@ process.on('uncaughtException', (e) => logErr('uncaughtException:', e?.stack || 
 
 printBanner()
 await checkTools()
+mkdirSync(FONTS_DIR, { recursive: true })
 patchEncoder()
 startPanelServer()
 start()

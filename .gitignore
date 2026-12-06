@@ -1,0 +1,8 @@
+node_modules/
+auth/
+main-group.json
+config.json
+cookies.txt
+*.log
+stats.json
+fonts/

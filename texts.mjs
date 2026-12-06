@@ -23,6 +23,8 @@ export const T = {
       '▫️ *!sf* — figurinha + áudio à sua escolha',
       '      _marque a imagem e o áudio com !sf (1 min entre os dois)_',
       '▫️ *!sf som* — marque um vídeo para usar só o áudio dele',
+      '▫️ *!legenda* `[fonte] [top|center|bottom] texto` — escreve na figurinha',
+      '▫️ *!fontes* — lista as fontes de texto',
       '',
       '✂️ *CORTAR DE UM LINK*',
       '▫️ *!corte* `link início fim` — sem som',
