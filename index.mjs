@@ -23,6 +23,7 @@ import { T, R, KEYCAPS } from './texts.mjs'
 import { bump, flushStats, statsToday, statsWeek } from './stats.mjs'
 import { runBackup } from './backup.mjs'
 import { startPanel } from './panel.mjs'
+import { deviceInfo, cpuPercent } from './device.mjs'
 import util from 'node:util'
 
 const run = promisify(execFile)
@@ -242,6 +243,11 @@ function startPanelServer() {
     log,
     logErr,
     getLogs: () => LOGBUF,
+    getDevice: async () => {
+      const d = await deviceInfo()
+      d.cpuUsoPct = d.cpuUsoPct ?? cpuPercent()
+      return d
+    },
     getGroups: async () => {
       if (!currentSock) return []
       try {
@@ -292,10 +298,10 @@ const DAY_MS = 24 * 60 * 60_000
 const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
-const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!fontes'])
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite'])
 
-const VERSION = '2.8.0'
+const VERSION = '2.9.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -810,7 +816,7 @@ async function downloadSection(url, start, end) {
   }
 }
 const busy = new Set()
-const LOCKED_COMMANDS = new Set(['!s', '!sa', '!legenda'])
+const LOCKED_COMMANDS = new Set(['!s', '!sa', '!legenda', '!legendasa'])
 const seen = new Set()
 function isDuplicate(msg) {
   const id = `${msg.key.remoteJid}:${msg.key.id}`
@@ -838,15 +844,17 @@ function fontsText() {
     '🔤 *Fontes disponíveis*',
     ...fonts.map((f, i) => `${i + 1}. ${f.replace(/\.(ttf|otf)$/i, '')}`),
     '',
-    'Use: *!legenda <número> <top|center|bottom> <texto>*',
+    'Use: *!legenda <número> <top|center|bottom> <tamanho> <texto>*',
+    '_Padrão: fonte 1 · embaixo · tamanho 12_',
   ].join('\n')
 }
 
 const ffPath = (p) => resolve(p).replace(/\\/g, '/').replace(/:/g, '\\:')
 
-function overlayFilter(fontFile, textFile, pos) {
+function overlayFilter(fontFile, textFile, pos, size = 12) {
   const y = pos === 'top' ? 'h*0.06' : pos === 'bottom' ? 'h-text_h-h*0.06' : '(h-text_h)/2'
-  return `drawtext=fontfile='${ffPath(fontFile)}':textfile='${ffPath(textFile)}':fontsize=h*0.09:fontcolor=white:borderw=4:bordercolor=black:line_spacing=6:x=(w-text_w)/2:y=${y}`
+  const fs = (0.09 * size / 12).toFixed(4)
+  return `drawtext=fontfile='${ffPath(fontFile)}':textfile='${ffPath(textFile)}':fontsize=h*${fs}:fontcolor=white:borderw=4:bordercolor=black:line_spacing=6:x=(w-text_w)/2:y=${y}`
 }
 
 function wrapText(t, max = 16) {
@@ -865,15 +873,22 @@ function wrapText(t, max = 16) {
   return lines.join('\n')
 }
 
-async function handleLegenda(sock, msg, chat) {
-  const raw = getText(normalizeMessageContent(msg.message)).trim()
-  const m = raw.match(/^!legenda\s*(\d+)?\s*(top|cima|center|centro|meio|bottom|baixo|embaixo)?\s*([\s\S]*)$/i)
-  const fontNum = m && m[1] ? Number(m[1]) : 1
-  const pos = POS_MAP[((m && m[2]) || 'bottom').toLowerCase()]
-  const textRaw = ((m && m[3]) || '').trim()
+function parseLegenda(raw) {
+  const m = raw.match(/^!legenda(?:sa)?\s*(\d+)?\s*(top|cima|center|centro|meio|bottom|baixo|embaixo)?\s*(\d+)?\s*([\s\S]*)$/i)
+  return {
+    font: m && m[1] ? Number(m[1]) : 1,
+    pos: POS_MAP[((m && m[2]) || 'bottom').toLowerCase()],
+    size: m && m[3] ? Math.min(40, Math.max(4, Number(m[3]))) : 12,
+    text: ((m && m[4]) || '').trim(),
+  }
+}
+
+async function handleLegenda(sock, msg, chat, withSound) {
+  const { font: fontNum, pos, size, text: textRaw } = parseLegenda(getText(normalizeMessageContent(msg.message)).trim())
   const media = findMedia(msg)
-  if (!media || media.kind === 'audioMessage' || !textRaw) {
-    log('   !legenda: falta a mídia ou o texto')
+  const bad = !media || media.kind === 'audioMessage' || !textRaw || (withSound && media.kind !== 'videoMessage')
+  if (bad) {
+    log('   !legenda: falta mídia, texto ou (no !legendasa) um vídeo com som')
     await react(sock, msg, R.usage)
     return
   }
@@ -889,16 +904,22 @@ async function handleLegenda(sock, msg, chat) {
   try {
     const textFile = join(dir, 'texto.txt')
     await writeFile(textFile, wrapText(textRaw), 'utf8')
-    const overlay = overlayFilter(join(FONTS_DIR, font), textFile, pos)
+    const overlay = overlayFilter(join(FONTS_DIR, font), textFile, pos, size)
     const buffer = await downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
-    const sticker = await makeSticker(buffer, media.kind === 'videoMessage', overlay)
-    await sock.sendMessage(chat, { sticker })
-    bump('figurinha')
-    log(`✅ Figurinha com legenda (${font}, ${pos})`)
+    const animated = media.kind === 'videoMessage' || (media.kind === 'stickerMessage' && !!media.content.isAnimated)
+    const sticker = await makeSticker(buffer, animated, overlay)
+    if (withSound) {
+      const ogg = await toOgg(buffer, MAX_CLIP)
+      await sendSoundSticker(sock, chat, sticker, ogg, true)
+    } else {
+      await sock.sendMessage(chat, { sticker })
+      bump('figurinha')
+    }
+    log(`✅ Figurinha com legenda (${font}, ${pos}, tamanho ${size}${withSound ? ', com som' : ''})`)
     await react(sock, msg, R.done)
   } catch (e) {
     logErr('Erro na legenda:', e.stack || e.message)
-    await react(sock, msg, R.error)
+    await react(sock, msg, e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO' ? R.usage : R.error)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -1036,8 +1057,8 @@ async function handle(sock, msg, cmd, arg = '') {
     return
   }
 
-  if (cmd === '!legenda') {
-    await handleLegenda(sock, msg, chat)
+  if (cmd === '!legenda' || cmd === '!legendasa') {
+    await handleLegenda(sock, msg, chat, cmd === '!legendasa')
     return
   }
 
@@ -1647,7 +1668,7 @@ async function start() {
           (cmd === '!s' && ['imageMessage', 'videoMessage'].includes(media.kind)) ||
           (cmd === '!sa' && media.kind === 'videoMessage') ||
           cmd === '!sf' ||
-          cmd === '!legenda'
+          cmd === '!legenda' || cmd === '!legendasa'
         )) || (isCut && SUPPORTED.test(text.split(/\s+/)[1] || ''))
         queued++
         const position = queued

@@ -1,7 +1,13 @@
 # Changelog
 
+## 2.9.0
+- `!legendasa`: figurinha com legenda e o som do vídeo (`!legendasa 1 top 16 bora`).
+- Tamanho da legenda: `!legenda <fonte> <posição> <tamanho> texto`. Padrão 12; menor fica pequeno, maior fica grande (4 a 40).
+- Painel redesenhado: menu lateral roxo, cards, gráficos e versão responsiva para celular.
+- Página **Dispositivo** no painel: nome e sistema, processador (uso e livre), RAM (em uso e livre), armazenamento, bateria, temperatura e consumo quando o aparelho informa.
+
 ## 2.8.0
-- Figurinha com legenda: `!legenda <fonte> <top|center|bottom> texto`, com as fontes da pasta `fonts/` listadas por `!fontes`.
+- Figurinha com legenda: `!legenda <fonte> <top|center|bottom> texto`, com as fontes da pasta `fonts/` listadas por `!fontes`. Funciona em foto, vídeo, GIF e figurinha animada (que mantém a animação).
 - Alerta de queda: `alerta <tópico>` no console manda uma notificação (ntfy) quando o bot fica 5 min fora do ar, e avisa no seu WhatsApp quando volta.
 - Limpeza automática de arquivos temporários antigos, uma vez por dia.
 
