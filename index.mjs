@@ -11,7 +11,7 @@ import webp from 'node-webpmux'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { writeFile, readFile, rm, mkdtemp, readdir, stat } from 'node:fs/promises'
-import { readdirSync, mkdirSync } from 'node:fs'
+import { readdirSync, mkdirSync, rmSync } from 'node:fs'
 import { existsSync } from 'node:fs'
 import { tmpdir, homedir, freemem } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -299,9 +299,68 @@ const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes'])
-const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite'])
+const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila'])
+const ERROR_LOG = []
+const QUEUE_FILE = './queue.json'
+const pendingJobs = new Map()
+let queueRestored = false
+const JOB_MAX_AGE_S = 30 * 60
 
-const VERSION = '2.9.0'
+function encodeMsg(msg) {
+  return JSON.stringify(msg, (k, v) => (v instanceof Uint8Array && !Buffer.isBuffer(v) ? { __u8: Buffer.from(v).toString('base64') } : v))
+}
+function decodeMsg(text) {
+  return JSON.parse(text, (k, v) => {
+    if (v && v.__u8) return Buffer.from(v.__u8, 'base64')
+    if (v && v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data)
+    return v
+  })
+}
+
+function saveQueue() {
+  if (config.persistQueue === false) return
+  const jobs = [...pendingJobs.values()]
+  if (!jobs.length) {
+    try { rmSync(QUEUE_FILE, { force: true }) } catch {}
+    return
+  }
+  try {
+    writeFileSync(QUEUE_FILE, JSON.stringify(jobs.map((j) => ({ cmd: j.cmd, arg: j.arg, sender: j.sender, msg: j.msgText }))))
+    log(`💾 ${jobs.length} pedido(s) da fila salvo(s) para depois do reinício`)
+  } catch (e) {
+    logErr('Não consegui salvar a fila:', e.message)
+  }
+}
+
+async function restoreQueue(sock) {
+  if (queueRestored) return
+  queueRestored = true
+  let saved = []
+  try {
+    saved = JSON.parse(readFileSync(QUEUE_FILE, 'utf8'))
+    rmSync(QUEUE_FILE, { force: true })
+  } catch {
+    return
+  }
+  if (config.persistQueue === false || !saved.length) return
+  log(`📋 Retomando ${saved.length} pedido(s) que estavam na fila`)
+  for (const job of saved) {
+    try {
+      const msg = decodeMsg(job.msg)
+      const ts = Number(msg.messageTimestamp)
+      if (ts && Date.now() / 1000 - ts > JOB_MAX_AGE_S) {
+        log(`   descartado (muito antigo): ${job.cmd}`)
+        continue
+      }
+      queued++
+      enqueueJob(sock, msg, job.cmd, job.arg || '', job.sender)
+    } catch (e) {
+      logErr('Pedido da fila não pôde ser retomado:', e.message)
+    }
+  }
+}
+
+const VERSION = '2.9.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -816,6 +875,24 @@ async function downloadSection(url, start, end) {
   }
 }
 const busy = new Set()
+function enqueueJob(sock, msg, cmd, arg, senderOverride) {
+  const sender = senderOverride || msg.key.participant || msg.key.remoteJid
+  const key = `${msg.key.remoteJid}|${msg.key.id}`
+  const isLocked = LOCKED_COMMANDS.has(cmd)
+  if (isLocked) busy.add(sender)
+  let msgText = null
+  try { msgText = encodeMsg(msg) } catch {}
+  if (msgText) pendingJobs.set(key, { cmd, arg, sender, msgText })
+  enqueue(async () => {
+    try {
+      await handle(sock, msg, cmd, arg)
+    } finally {
+      queued--
+      if (isLocked) busy.delete(sender)
+      pendingJobs.delete(key)
+    }
+  })
+}
 const LOCKED_COMMANDS = new Set(['!s', '!sa', '!legenda', '!legendasa'])
 const seen = new Set()
 function isDuplicate(msg) {
@@ -919,7 +996,7 @@ async function handleLegenda(sock, msg, chat, withSound) {
     await react(sock, msg, R.done)
   } catch (e) {
     logErr('Erro na legenda:', e.stack || e.message)
-    await react(sock, msg, e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO' ? R.usage : R.error)
+    await replyError(sock, msg, chat, '!legenda', e, e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO' ? R.usage : R.error)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -971,10 +1048,45 @@ async function handleAudio(sock, msg, chat) {
   } catch (e) {
     bump('erro')
     logErr('Erro no !audio:', e.stack || e.message)
-    await react(sock, msg, R.error)
+    await replyError(sock, msg, chat, '!audio', e)
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true })
   }
+}
+
+function friendlyError(e, cmd) {
+  const m = String(e?.message || e || '')
+  if (e?.code === 'ENOENT' && /yt-dlp/i.test(String(e?.path || e?.cmd || m))) return 'o yt-dlp não está instalado no bot (rode o instalador ou pip install -U yt-dlp).'
+  if (e?.code === 'ENOENT' && /ffmpeg|ffprobe/i.test(String(e?.path || m))) return 'o FFmpeg não foi encontrado no aparelho do bot.'
+  if (m === 'SEM_AUDIO') return 'esse vídeo não tem trilha de áudio.'
+  if (m === 'AUDIO_MUDO') return 'o áudio desse vídeo está mudo.'
+  if (m === 'GRANDE_DEMAIS') return 'a figurinha ficou pesada demais mesmo com a menor qualidade. Tente um trecho mais curto ou mais simples.'
+  if (m === 'DOWNLOAD_VAZIO') return 'o link não devolveu nenhum arquivo. Confira se o vídeo está público.'
+  if (/Private|unavailable|not available|Sign in|login|age/i.test(m)) return 'o site não liberou esse vídeo (privado, removido, com restrição de idade ou pedindo login).'
+  if (/timed? ?out|ETIMEDOUT|ECONNRESET|ENOTFOUND|network/i.test(m)) return 'falha de conexão com a internet durante o processo. Tente de novo.'
+  if (/Upload|upload/i.test(m)) return 'falha ao enviar o arquivo para o WhatsApp. Tente de novo.'
+  if (/mediaKey|directPath|sidecar|cifrado/i.test(m)) return 'o áudio não pôde ser preparado para a figurinha. Tente de novo.'
+  return cmd === '!corte' || cmd === '!cortesa' || cmd === '!audio' ? 'não consegui baixar esse trecho. Confira o link e o tempo.' : 'deu um erro inesperado ao criar a figurinha. Tente de novo.'
+}
+
+async function replyError(sock, msg, chat, cmd, e, reaction = '❌') {
+  await react(sock, msg, reaction)
+  const why = friendlyError(e, cmd)
+  const who = (msg.key.participant || msg.key.remoteJid || '').split('@')[0]
+  ERROR_LOG.push({ t: Date.now(), cmd, who, why })
+  if (ERROR_LOG.length > 20) ERROR_LOG.shift()
+  log(`   motivo: ${why}`)
+  if (config.silent) return
+  await sock.sendMessage(chat, { text: `⚠️ Não consegui fazer a figurinha: ${why}` }, { quoted: msg }).catch(() => {})
+}
+
+function errorsText() {
+  if (!ERROR_LOG.length) return '✅ Nenhum erro registrado desde que o bot ligou.'
+  const lines = ERROR_LOG.slice(-5).reverse().map((x) =>
+    `• ${new Date(x.t).toLocaleTimeString('pt-BR')} · ${x.cmd} · ${x.who}
+   ${x.why}`)
+  return `🧾 *Últimos erros*
+${lines.join('\n')}`
 }
 
 async function handleCut(sock, msg, chat, cmd) {
@@ -1025,12 +1137,7 @@ async function handleCut(sock, msg, chat, cmd) {
   } catch (e) {
     bump('erro')
     logErr('Erro no corte:', e.stack || e.message)
-    await react(sock, msg, '❌')
-    let text = 'Não consegui baixar esse trecho. Confira o link e o tempo.'
-    if (e.code === 'ENOENT') text = 'O yt-dlp não está instalado no bot.'
-    else if (e.message === 'SEM_AUDIO' || e.message === 'AUDIO_MUDO') text = 'Esse trecho não tem áudio. Use !corte pra figurinha sem som.'
-    else if (e.message === 'GRANDE_DEMAIS') text = 'Esse trecho ficou pesado demais pra figurinha. Tente um trecho mais curto.'
-    log(`   ${text}`)
+    await replyError(sock, msg, chat, cmd, e)
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true })
   }
@@ -1179,9 +1286,7 @@ async function handle(sock, msg, cmd, arg = '') {
     logErr('Erro ao processar comando:', e.stack || e.message)
     const heavy = e.message === 'GRANDE_DEMAIS'
     if (!heavy && chat !== mainGroup?.jid) await notifyError(cmd, e)
-    await react(sock, msg, '❌')
-    log(heavy ? '   vídeo pesado demais pra figurinha' : '   erro ao criar a figurinha')
-    await react(sock, msg, heavy ? '⚠️' : '❌')
+    await replyError(sock, msg, chat, cmd, e, heavy ? '⚠️' : '❌')
   }
 }
 
@@ -1393,6 +1498,28 @@ async function handleAdmin(sock, msg, cmd, text) {
     process.send({ type: 'restart' })
   } else if (cmd === '!admin') {
     await sock.sendMessage(chat, { text: T.adminMenu })
+  } else if (cmd === '!fila') {
+    const opt = (args[0] || '').toLowerCase()
+    if (opt === 'on' || opt === 'off') {
+      config.persistQueue = opt === 'on'
+      saveConfig()
+      log(config.persistQueue ? '📋 Fila persistente ligada' : '📋 Fila persistente desligada')
+      await react(sock, msg, R.done)
+    } else {
+      await react(sock, msg, R.usage)
+    }
+  } else if (cmd === '!erros') {
+    await sock.sendMessage(chat, { text: errorsText() })
+  } else if (cmd === '!silencio') {
+    const opt = (args[0] || '').toLowerCase()
+    if (opt === 'on' || opt === 'off') {
+      config.silent = opt === 'on'
+      saveConfig()
+      log(config.silent ? '🤫 Modo silencioso ligado (só reações)' : '💬 Modo silencioso desligado')
+      await react(sock, msg, R.done)
+    } else {
+      await react(sock, msg, R.usage)
+    }
   } else if (cmd === '!limite') {
     const opt = (args[0] || '').toLowerCase()
     if (opt === 'off' || opt === 'on') {
@@ -1535,6 +1662,7 @@ async function start() {
     if (connection === 'open') {
       log('✅ Bot online!')
       markUp(sock)
+      restoreQueue(sock)
       startWatchdog()
       await sleep(1500)
       if (!wasOnlineBefore) {
@@ -1573,7 +1701,7 @@ async function start() {
       log(`👋 Novo membro em ${mainGroup.name}`)
       clearTimeout(welcomeTimer)
       welcomeTimer = setTimeout(() => {
-        sock.sendMessage(id, { text: T.welcome(menuText()) }).catch((e) => logErr('Boas-vindas:', e.message))
+        if (!config.silent) sock.sendMessage(id, { text: T.welcome(menuText()) }).catch((e) => logErr('Boas-vindas:', e.message))
       }, 3000)
     } catch (e) {
       logErr('Erro nas boas-vindas:', e.message)
@@ -1674,15 +1802,8 @@ async function start() {
         const position = queued
         if (valid) react(sock, msg, position === 1 ? R.working : KEYCAPS[position] || R.working)
         if (locked) busy.add(sender)
-        enqueue(async () => {
-          try {
-            if (valid && position > 1) await react(sock, msg, R.working)
-            await handle(sock, msg, cmd, arg)
-          } finally {
-            queued--
-            busy.delete(sender)
-          }
-        })
+        if (valid && position > 1) react(sock, msg, R.working)
+        enqueueJob(sock, msg, cmd, arg, sender)
       } catch (e) {
         logErr('Erro ao receber mensagem:', e.stack || e.message)
       }
@@ -1871,6 +1992,16 @@ function startConsole() {
       config.noCutLimit = c === 'limite off'
       saveConfig()
       log(config.noCutLimit ? '🔓 Limite de cortes/áudios desativado' : '🔒 Limite de cortes/áudios ativado (3 a cada 10 min)')
+    } else if (c === 'silencio on' || c === 'silencio off') {
+      config.silent = c === 'silencio on'
+      saveConfig()
+      log(config.silent ? '🤫 Modo silencioso ligado (só reações)' : '💬 Modo silencioso desligado')
+    } else if (c === 'fila on' || c === 'fila off') {
+      config.persistQueue = c === 'fila on'
+      saveConfig()
+      log(config.persistQueue ? '📋 Fila persistente ligada' : '📋 Fila persistente desligada')
+    } else if (c === 'erros') {
+      console.log(errorsText().replace(/[*_]/g, ''))
     } else if (c === 'pausar') {
       doPause()
     } else if (c === 'retomar') {
@@ -1923,6 +2054,7 @@ async function shutdown(sig) {
   if (shuttingDown) return
   shuttingDown = true
   flushStats()
+  saveQueue()
   log(`🔴 Desligando (${sig})...`)
   const text = sig === 'update' ? T.updating : sig === 'restart' ? T.restarting : T.offline(uptime())
   await Promise.race([notify(text), sleep(4000)])

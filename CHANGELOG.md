@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.9.1
+- Quando um comando falha, o bot responde na mensagem de quem pediu, com o motivo em linguagem simples (ex.: vídeo sem áudio, site que não liberou o vídeo, falha de conexão).
+- `!silencio on` / `!silencio off` (dono, também no console): o bot só reage, sem respostas de texto de erro e de boas-vindas.
+- `!erros` (dono): mostra os últimos 5 erros com hora, comando, quem pediu e motivo.
+- Fila persistente: se o bot for desligado ou atualizado, os pedidos que estavam na fila são salvos e retomados quando ele voltar. `!fila on` / `!fila off` (dono, também no console) liga ou desliga.
+
 ## 2.9.0
 - `!legendasa`: figurinha com legenda e o som do vídeo (`!legendasa 1 top 16 bora`).
 - Tamanho da legenda: `!legenda <fonte> <posição> <tamanho> texto`. Padrão 12; menor fica pequeno, maior fica grande (4 a 40).

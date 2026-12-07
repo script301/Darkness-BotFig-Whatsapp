@@ -114,6 +114,9 @@ export const T = {
     '▫️ *!grupo 23:00 07:00* — fecha e abre este grupo todo dia',
     '▫️ *!grupo off* — desativa o horário',
     '▫️ *!limite off* / *!limite on* — desliga ou liga o limite de cortes e áudios',
+    '▫️ *!silencio on* / *!silencio off* — só reações, sem respostas de texto',
+    '▫️ *!erros* — mostra os últimos erros',
+    '▫️ *!fila on* / *!fila off* — guarda os pedidos se o bot reiniciar',
   ].join('\n'),
 
   consoleHelp: [
