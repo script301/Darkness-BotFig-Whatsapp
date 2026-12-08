@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.10.0
+- Reações removidas: o retorno agora é uma mensagem citada, com o motivo em linguagem simples (ex.: "Você está na posição 2 da fila", "Áudio guardado! Agora marque a figurinha com !sf").
+- Ajuda por comando: digitar só o comando (ex.: `!sf`) explica para que serve e como usar.
+- Menu enxuto: só a lista de comandos e a dica de ajuda.
+- `!pegaaudio`: marque uma figurinha criada pelo bot com som para guardar o áudio para o `!sf`. Com `!pegaaudio enviar`, o bot envia o áudio puro.
+- Alerta de processador imediato (checagem a cada 10 s, sem esperar 2 minutos). Memória continua com 2 minutos.
+
 ## 2.9.1
 - Quando um comando falha, o bot responde na mensagem de quem pediu, com o motivo em linguagem simples (ex.: vídeo sem áudio, site que não liberou o vídeo, falha de conexão).
 - `!silencio on` / `!silencio off` (dono, também no console): o bot só reage, sem respostas de texto de erro e de boas-vindas.
