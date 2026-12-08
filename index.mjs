@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { writeFile, readFile, rm, mkdtemp, readdir, stat } from 'node:fs/promises'
 import { readdirSync, mkdirSync, rmSync } from 'node:fs'
 import { existsSync } from 'node:fs'
-import { tmpdir, homedir, freemem } from 'node:os'
+import { tmpdir, homedir, freemem, totalmem, cpus as osCpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomBytes, createCipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import readline from 'node:readline/promises'
@@ -67,6 +67,80 @@ let pairingNumber = ''
 let paused = false
 let queued = 0
 let schedulerTimer = null
+let resWatchTimer = null
+let lastOsCpu = null
+const RES_LIMIT = 90
+const RES_CONFIRM = 4
+const RES_COOLDOWN_MS = 30 * 60_000
+const resState = { cpu: { count: 0, alertedAt: 0, active: false }, ram: { count: 0, alertedAt: 0, active: false } }
+
+function cpuSampleNow() {
+  let idle = 0
+  let total = 0
+  for (const c of osCpus()) {
+    idle += c.times.idle
+    total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq
+  }
+  const cur = { idle, total }
+  if (!lastOsCpu) {
+    lastOsCpu = cur
+    return null
+  }
+  const dt = cur.total - lastOsCpu.total
+  const di = cur.idle - lastOsCpu.idle
+  lastOsCpu = cur
+  return dt > 0 ? Math.round((1 - di / dt) * 100) : 0
+}
+
+async function recursosText() {
+  const d = await deviceInfo()
+  const cpu = d.cpuUsoPct === null || d.cpuUsoPct === undefined ? 'calculando' : `${d.cpuUsoPct}%`
+  const parts = [`CPU ${cpu}`, `RAM ${d.ramUsoPct}% (${d.ramUsadaMB}/${d.ramTotalMB} MB)`]
+  if (d.bateria && d.bateria.percent !== null) parts.push(`bateria ${d.bateria.percent}%${d.bateria.status ? ' ' + d.bateria.status : ''}`)
+  if (d.bateria && d.bateria.tempC !== null && d.bateria.tempC !== undefined) parts.push(`temp ${d.bateria.tempC}°C`)
+  return parts.join(' · ')
+}
+
+async function sendResourceAlert(kind, title, body) {
+  const me = currentSock?.user ? B.jidNormalizedUser(currentSock.user.id) : null
+  if (me && connState === 'open') {
+    await currentSock.sendMessage(me, { text: `${title}\n${body}` }).catch((e) => logErr('Alerta de recursos (WhatsApp):', e.message))
+  }
+  await ntfy(title.replace(/[*_]/g, ''), body)
+  log(`🚨 ${title.replace(/[*_]/g, '')} · ${body}`)
+}
+
+async function checkResources() {
+  const cpu = cpuSampleNow()
+  const ram = Math.round(((totalmem() - freemem()) / totalmem()) * 100)
+  const values = { cpu, ram }
+  const labels = { cpu: 'CPU', ram: 'Memória' }
+  for (const k of ['cpu', 'ram']) {
+    const v = values[k]
+    if (v === null) continue
+    const st = resState[k]
+    if (v >= RES_LIMIT) {
+      st.count++
+      if (st.count >= RES_CONFIRM && !st.active && Date.now() - st.alertedAt >= RES_COOLDOWN_MS) {
+        st.active = true
+        st.alertedAt = Date.now()
+        await sendResourceAlert(k, `⚠️ *${labels[k]} em ${v}%*`, `Acima de ${RES_LIMIT}% há 2 minutos. ${await recursosText()}`)
+      }
+    } else {
+      st.count = 0
+      if (st.active && v < RES_LIMIT - 10) {
+        st.active = false
+        await sendResourceAlert(k, `✅ *${labels[k]} normalizou em ${v}%*`, await recursosText())
+      }
+    }
+  }
+}
+
+function startResourceWatch() {
+  clearInterval(resWatchTimer)
+  cpuSampleNow()
+  resWatchTimer = setInterval(() => checkResources().catch((e) => logErr('Monitor de recursos:', e.message)), 30_000)
+}
 let downSince = 0
 let downAlerted = false
 const DOWN_ALERT_MS = 5 * 60_000
@@ -1476,6 +1550,7 @@ async function handleAdmin(sock, msg, cmd, text) {
         ytdlp: (await ytdlpVersion()) || 'não instalado',
         today: todayText(),
         backup: backupLabel(),
+        recursos: await recursosText(),
       }),
     })
   } else if (cmd === '!pausar') {
@@ -1674,6 +1749,7 @@ async function start() {
         scheduleYtdlp()
         startBackupWatch()
         startCleanup()
+        startResourceWatch()
       }
     }
     if (connection === 'close') {

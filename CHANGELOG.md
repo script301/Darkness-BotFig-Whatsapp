@@ -4,6 +4,8 @@
 - Quando um comando falha, o bot responde na mensagem de quem pediu, com o motivo em linguagem simples (ex.: vídeo sem áudio, site que não liberou o vídeo, falha de conexão).
 - `!silencio on` / `!silencio off` (dono, também no console): o bot só reage, sem respostas de texto de erro e de boas-vindas.
 - `!erros` (dono): mostra os últimos 5 erros com hora, comando, quem pediu e motivo.
+- `!status` mostra CPU, memória RAM, bateria e temperatura quando o aparelho informa.
+- Alerta de recursos: aviso no seu WhatsApp (e no ntfy, se ligado) quando CPU ou memória ficarem acima de 90% por 2 minutos. Avisa de novo só depois de 30 minutos, e avisa quando normalizar.
 - Fila persistente: se o bot for desligado ou atualizado, os pedidos que estavam na fila são salvos e retomados quando ele voltar. `!fila on` / `!fila off` (dono, também no console) liga ou desliga.
 
 ## 2.9.0

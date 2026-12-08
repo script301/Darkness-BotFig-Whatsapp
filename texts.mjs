@@ -100,6 +100,7 @@ export const T = {
       `› Fila: ${d.queued} · Pausado: ${d.paused ? 'sim' : 'não'}`,
       `› Hoje: ${d.today}`,
       `› Backup: ${d.backup}`,
+      `› Recursos: ${d.recursos}`,
       `› Grupo principal: ${d.group}`,
       `› yt-dlp: ${d.ytdlp}`,
     ].join('\n'),
