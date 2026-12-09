@@ -745,7 +745,7 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOg
 const tmp = (ext) => join(tmpdir(), `${randomBytes(6).toString('hex')}.${ext}`)
 
 const QUALITY_DEFAULT = { audio: 'normal', imagem: 'normal', duracao: 8 }
-const AUDIO_BITRATE = { normal: '48k', baixa: '24k', minima: '16k' }
+const AUDIO_BITRATE = { normal: '48k', baixa: '24k', minima: '12k' }
 const qualityCfg = () => ({ ...QUALITY_DEFAULT, ...(config.quality || {}) })
 const maxDur = () => Math.min(8, Math.max(3, Number(qualityCfg().duracao) || 8))
 
@@ -754,8 +754,8 @@ function pickLadder(isVideo) {
   const mode = qualityCfg().imagem
   const base = mode === 'minima'
     ? [
-        { q: 25, fps: 12, t: 8, sz: 384 }, { q: 15, fps: 10, t: 8, sz: 320 },
-        { q: 8, fps: 8, t: 6, sz: 256 }, { q: 3, fps: 8, t: 4, sz: 256 },
+        { q: 20, fps: 10, t: 8, sz: 320 }, { q: 12, fps: 8, t: 8, sz: 256 },
+        { q: 6, fps: 8, t: 6, sz: 224 }, { q: 2, fps: 6, t: 4, sz: 192 },
       ]
     : mode === 'baixa'
       ? [
