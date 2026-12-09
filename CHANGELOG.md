@@ -5,6 +5,7 @@
 - Ajuda por comando com `-h`: `!sa -h`, `!sf -h` etc. explicam como usar. `!h <comando>` também funciona, e `!h` sozinho mostra o menu.
 - Comando sem o que ele precisa (sem mídia, sem link) não recebe mais resposta.
 - `!sync +200` / `!sync -150`: respondendo uma figurinha criada pelo bot, reenvia com o áudio atrasado (+) ou adiantado (-) em milissegundos (até 2000). Cada ajuste parte do áudio original.
+- `!qualidade` (dono): ajusta o áudio (normal, baixa, mínima), a imagem (normal, baixa, mínima) e a duração (3 a 8 s) das figurinhas. Padrão: normal, normal, 8 s. `!qualidade reset` volta ao padrão.
 - Quando o pedido começa a ser feito, o bot responde "Beleza, tô fazendo aqui. Aguarda aí".
 
 ## 2.10.0

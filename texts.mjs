@@ -110,6 +110,7 @@ export const T = {
     '▫️ *!limite off* / *!limite on* — desliga ou liga o limite de cortes e áudios',
     '▫️ *!silencio on* / *!silencio off* — só reações, sem respostas de texto',
     '▫️ *!erros* — mostra os últimos erros',
+    '▫️ *!qualidade* — áudio, imagem e duração das figurinhas (normal, baixa, mínima)',
     '▫️ *!fila on* / *!fila off* — guarda os pedidos se o bot reiniciar',
   ].join('\n'),
 
@@ -129,5 +130,28 @@ export const T = {
     '  backup        salva cópia em pasta (backup <pasta>) ou manda no WhatsApp (backup zap on)',
     '  menu          mostra o menu',
     '',
+  ].join('\n'),
+
+  qualityInfo: (q) =>
+    [
+      '🎚️ *Qualidade das figurinhas*',
+      '',
+      `  ▸ Áudio     ${q.audio}`,
+      `  ▸ Imagem    ${q.imagem}`,
+      `  ▸ Duração   ${q.duracao}s`,
+      '',
+      '_Altere com:_',
+      '  !qualidade audio normal|baixa|minima',
+      '  !qualidade imagem normal|baixa|minima',
+      '  !qualidade duracao 3 a 8',
+      '  !qualidade reset',
+    ].join('\n'),
+
+  qualityHelp: [
+    '🎚️ *Use:*',
+    '  !qualidade audio normal|baixa|minima',
+    '  !qualidade imagem normal|baixa|minima',
+    '  !qualidade duracao 3 a 8',
+    '  !qualidade reset',
   ].join('\n'),
 }

@@ -377,7 +377,7 @@ const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h', '!sync'])
-const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila'])
+const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila', '!qualidade'])
 const ERROR_LOG = []
 const QUEUE_FILE = './queue.json'
 const pendingJobs = new Map()
@@ -744,17 +744,39 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOg
 
 const tmp = (ext) => join(tmpdir(), `${randomBytes(6).toString('hex')}.${ext}`)
 
+const QUALITY_DEFAULT = { audio: 'normal', imagem: 'normal', duracao: 8 }
+const AUDIO_BITRATE = { normal: '48k', baixa: '24k', minima: '16k' }
+const qualityCfg = () => ({ ...QUALITY_DEFAULT, ...(config.quality || {}) })
+const maxDur = () => Math.min(8, Math.max(3, Number(qualityCfg().duracao) || 8))
+
+function pickLadder(isVideo) {
+  if (!isVideo) return [{ q: 70, fps: 15, t: 0 }, { q: 40, fps: 15, t: 0 }]
+  const mode = qualityCfg().imagem
+  const base = mode === 'minima'
+    ? [
+        { q: 25, fps: 12, t: 8, sz: 384 }, { q: 15, fps: 10, t: 8, sz: 320 },
+        { q: 8, fps: 8, t: 6, sz: 256 }, { q: 3, fps: 8, t: 4, sz: 256 },
+      ]
+    : mode === 'baixa'
+      ? [
+          { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8, sz: 384 },
+          { q: 15, fps: 10, t: 8, sz: 384 }, { q: 10, fps: 8, t: 6, sz: 320 },
+          { q: 5, fps: 8, t: 4, sz: 256 },
+        ]
+      : [
+          { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
+          { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
+          { q: 10, fps: 8, t: 4, sz: 384 }, { q: 5, fps: 6, t: 3, sz: 320 }, { q: 5, fps: 5, t: 2, sz: 256 },
+        ]
+  const cap = maxDur()
+  return base.map((r) => ({ ...r, t: Math.min(r.t, cap) }))
+}
+
 async function toWebp(buffer, isVideo, overlay = '') {
   const inp = tmp(isVideo ? 'mp4' : 'jpg')
   const out = tmp('webp')
   await writeFile(inp, buffer)
-  const ladder = isVideo
-    ? [
-        { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
-        { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
-        { q: 10, fps: 8, t: 4, sz: 384 }, { q: 5, fps: 6, t: 3, sz: 320 }, { q: 5, fps: 5, t: 2, sz: 256 },
-      ]
-    : [{ q: 70, fps: 15, t: 0 }, { q: 40, fps: 15, t: 0 }]
+  const ladder = pickLadder(isVideo)
   try {
     let result
     for (let i = 0; i < ladder.length; i++) {
@@ -824,7 +846,7 @@ async function toOgg(buffer, maxSeconds) {
     const af = `aresample=48000:async=1:first_pts=0,afade=t=in:d=0.02,afade=t=out:st=${Math.max(0, useDur - 0.12).toFixed(2)}:d=0.12`
     log(`🎵 ffmpeg áudio → ogg/opus (${useDur.toFixed(1)}s)...`)
     await run('ffmpeg', ['-y', '-i', inp, '-vn', '-map', '0:a:0', '-t', String(maxSeconds), '-af', af,
-      '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '48k', '-f', 'ogg', out])
+      '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', AUDIO_BITRATE[qualityCfg().audio] || '48k', '-f', 'ogg', out])
     const buf = await readFile(out)
     if (buf.length < 200) throw new Error('SEM_AUDIO')
     const vol = await volume(out)
@@ -1448,7 +1470,7 @@ async function handle(sock, msg, cmd, arg = '') {
       }
       let ogg
       try {
-        ogg = await toOgg(buffer, 8)
+        ogg = await toOgg(buffer, maxDur())
       } catch {
         log('   vídeo sem áudio ou mudo')
         await react(sock, msg, '❌')
@@ -1730,6 +1752,28 @@ async function handleAdmin(sock, msg, cmd, text) {
       await react(sock, msg, '', 'Feito ✅')
     } else {
       await react(sock, msg, R.usage)
+    }
+  } else if (cmd === '!qualidade') {
+    const parts = args.map((x) => x.toLowerCase())
+    const [what, value] = parts
+    const q = qualityCfg()
+    const modes = { audio: ['normal', 'baixa', 'minima'], imagem: ['normal', 'baixa', 'minima'] }
+    if (!what) {
+      await sock.sendMessage(chat, { text: T.qualityInfo(q) }, { quoted: msg })
+    } else if (what === 'reset') {
+      delete config.quality
+      saveConfig()
+      await sock.sendMessage(chat, { text: T.qualityInfo(qualityCfg()) }, { quoted: msg })
+    } else if ((what === 'audio' || what === 'imagem') && modes[what].includes(value)) {
+      config.quality = { ...qualityCfg(), [what]: value }
+      saveConfig()
+      await sock.sendMessage(chat, { text: T.qualityInfo(qualityCfg()) }, { quoted: msg })
+    } else if (what === 'duracao' && Number(value) >= 3 && Number(value) <= 8) {
+      config.quality = { ...qualityCfg(), duracao: Number(value) }
+      saveConfig()
+      await sock.sendMessage(chat, { text: T.qualityInfo(qualityCfg()) }, { quoted: msg })
+    } else {
+      await sock.sendMessage(chat, { text: T.qualityHelp }, { quoted: msg })
     }
   } else if (cmd === '!erros') {
     await sock.sendMessage(chat, { text: errorsText() })
