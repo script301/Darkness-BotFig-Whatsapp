@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.10.1
+- Menu redesenhado em seções, com espaçamento e marcadores.
+- Ajuda por comando com `-h`: `!sa -h`, `!sf -h` etc. explicam como usar. `!h <comando>` também funciona, e `!h` sozinho mostra o menu.
+- Comando sem o que ele precisa (sem mídia, sem link) não recebe mais resposta.
+- Quando o pedido começa a ser feito, o bot responde "Beleza, tô fazendo aqui. Aguarda aí".
+
 ## 2.10.0
 - Reações removidas: o retorno agora é uma mensagem citada, com o motivo em linguagem simples (ex.: "Você está na posição 2 da fila", "Áudio guardado! Agora marque a figurinha com !sf").
 - Ajuda por comando: digitar só o comando (ex.: `!sf`) explica para que serve e como usar.

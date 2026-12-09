@@ -376,7 +376,7 @@ const DAY_MS = 24 * 60 * 60_000
 const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
-const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio'])
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila'])
 const ERROR_LOG = []
 const QUEUE_FILE = './queue.json'
@@ -438,7 +438,7 @@ async function restoreQueue(sock) {
   }
 }
 
-const VERSION = '2.10.0'
+const VERSION = '2.10.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -627,7 +627,7 @@ async function notifyError(cmd, e) {
 }
 
 const SAY = {
-  '⚠️': 'Uso incorreto. Digite só o comando (ex.: !sf) para ver como usar.',
+  '⚠️': null,
   '❌': 'Não consegui fazer isso agora. Tente de novo.',
   '⛔': 'Você já tem um pedido em andamento ou atingiu um limite. Espere e tente de novo.',
   '🚫': 'A fila está cheia no momento. Tente de novo em alguns minutos.',
@@ -1015,7 +1015,11 @@ async function pruneSounds() {
   }
 }
 
+const ACK = 'Beleza, tô fazendo aqui. Aguarda aí 🙂'
+const ACK_CMDS = new Set(['!s', '!sa', '!legenda', '!legendasa'])
+
 const HELP = {
+  '!h': 'Comando !h: explica como usar outro comando.\nEx.: !h sf\nSem nada depois, mostra a lista de comandos.',
   '!s': 'Comando !s: transforma foto ou vídeo em figurinha. Marque ou responda a mídia com !s.',
   '!sa': 'Comando !sa: transforma um vídeo com som em figurinha com o som dele. Marque o vídeo com !sa.',
   '!sf': 'Comando !sf: monta uma figurinha com o áudio que você escolher.\n1) Marque a imagem com !sf.\n2) Marque o áudio com !sf (ou um vídeo com !sf som).\nA ordem tanto faz, mas você tem 1 minuto entre as duas.',
@@ -1144,6 +1148,7 @@ async function handleAudio(sock, msg, chat) {
   }
   if (end - start > MAX_CLIP_AUDIO) end = start + MAX_CLIP_AUDIO
   log(`🎧 !audio ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
+  await react(sock, msg, '', ACK)
   await react(sock, msg, R.working)
 
   let dir = null
@@ -1243,6 +1248,7 @@ async function handleCut(sock, msg, chat, cmd) {
     note = `\n(trecho cortado para ${MAX_CLIP}s, limite da figurinha)`
   }
   log(`✂️  ${cmd} ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
+  await react(sock, msg, '', ACK)
   await react(sock, msg, '⏳')
 
   let dir = null
@@ -1282,6 +1288,22 @@ async function handle(sock, msg, cmd, arg = '') {
 
   if (cmd === '!audio') {
     await handleAudio(sock, msg, chat)
+    return
+  }
+
+  if ((arg === '-h' || arg === '--help') && HELP[cmd]) {
+    await sock.sendMessage(chat, { text: HELP[cmd] }, { quoted: msg })
+    return
+  }
+
+  if (cmd === '!h') {
+    const name = arg ? (arg.startsWith('!') ? arg : '!' + arg) : ''
+    if (!name) {
+      await sock.sendMessage(chat, { text: menuText() }, { quoted: msg })
+      return
+    }
+    const help = HELP[name]
+    await sock.sendMessage(chat, { text: help || `Não conheço o comando ${name}. Digite !menu para ver a lista.` }, { quoted: msg })
     return
   }
 
@@ -1344,9 +1366,9 @@ async function handle(sock, msg, cmd, arg = '') {
     const media = findMedia(msg)
     if (!media) {
       log('   sem mídia na mensagem nem na citada')
-      await react(sock, msg, '', HELP[cmd] || SAY['⚠️'])
       return
     }
+    if (ACK_CMDS.has(cmd)) await react(sock, msg, '', ACK)
     log(`   mídia: ${media.kind}`)
     const buffer = await downloadMediaMessage(
       media.msg, 'buffer', {},
@@ -1421,6 +1443,7 @@ async function handle(sock, msg, cmd, arg = '') {
       }
 
       clearSlot(keys)
+      await react(sock, msg, '', ACK)
       const v = slot.visual
       const sticker = v.sticker
         ? await addMeta(v.sticker).catch(() => v.sticker)
