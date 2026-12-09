@@ -376,7 +376,7 @@ const DAY_MS = 24 * 60 * 60_000
 const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
-const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h'])
+const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h', '!sync'])
 const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila'])
 const ERROR_LOG = []
 const QUEUE_FILE = './queue.json'
@@ -709,7 +709,7 @@ async function audioSeconds(ogg) {
 
 const lastSound = new Map()
 
-async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated) {
+async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOgg = oggBuf) {
   lastSound.set(chat, { webp: webpBuf, ogg: oggBuf, animated: isAnimated })
   if (lastSound.size > 30) lastSound.delete(lastSound.keys().next().value)
   if (!sock.user?.id) throw new Error('Socket ainda não autenticado')
@@ -736,7 +736,8 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated) {
 
   log(`📤 Enviando figurinha com áudio (id ${message.key.id})`)
   await sock.relayMessage(chat, content, { messageId: message.key.id })
-  saveSound(message.key.id, oggBuf).catch((e) => logErr('Não salvei o áudio da figurinha:', e.message))
+  saveSound(message.key.id, storeOgg).catch((e) => logErr('Não salvei o áudio da figurinha:', e.message))
+  return message.key.id
   bump('figurinha_som')
   log('✅ Figurinha com áudio enviada')
 }
@@ -1017,6 +1018,7 @@ async function pruneSounds() {
 
 const ACK = 'Beleza, tô fazendo aqui. Aguarda aí 🙂'
 const ACK_CMDS = new Set(['!s', '!sa', '!legenda', '!legendasa'])
+const SYNC_MAX_MS = 2000
 
 const HELP = {
   '!h': 'Comando !h: explica como usar outro comando.\nEx.: !h sf\nSem nada depois, mostra a lista de comandos.',
@@ -1032,6 +1034,7 @@ const HELP = {
   '!fontes': 'Comando !fontes: lista as fontes disponíveis para a legenda.',
   '!pegaaudio': 'Comando !pegaaudio: marque (responda) uma figurinha criada pelo bot com som.\nO áudio fica guardado por 1 minuto para o !sf.\nPara receber o áudio puro, use: !pegaaudio enviar',
   '!menu': 'Comando !menu: mostra a lista de comandos.',
+  '!sync': 'Comando !sync: ajusta o atraso do áudio de uma figurinha criada pelo bot.\nMarque (responda) a figurinha com:\n!sync +200  (atrasa o áudio 200 ms)\n!sync -150  (adianta o áudio 150 ms)\nO valor vai de -2000 a +2000 ms. Cada ajuste parte do áudio original.',
 }
 
 const FONTS_DIR = './fonts'
@@ -1220,6 +1223,46 @@ function errorsText() {
 ${lines.join('\n')}`
 }
 
+async function shiftOgg(ogg, ms) {
+  const inp = tmp('ogg')
+  const out = tmp('ogg')
+  await writeFile(inp, ogg)
+  try {
+    const af = ms >= 0 ? `adelay=${ms}|${ms}` : `atrim=start=${(-ms / 1000).toFixed(3)},asetpts=PTS-STARTPTS`
+    await run('ffmpeg', ['-y', '-i', inp, '-af', af, '-c:a', 'libopus', '-b:a', '48k', '-f', 'ogg', out], { timeout: 120_000 })
+    return await readFile(out)
+  } finally {
+    await rm(inp, { force: true })
+    await rm(out, { force: true })
+  }
+}
+
+async function handleSync(sock, msg, chat, arg) {
+  const m = String(arg || '').match(/^([+-]?)(\d{1,4})$/)
+  if (!m || Number(m[2]) > SYNC_MAX_MS) {
+    await sock.sendMessage(chat, { text: HELP['!sync'] }, { quoted: msg })
+    return
+  }
+  const ms = (m[1] === '-' ? -1 : 1) * Number(m[2])
+  const media = findMedia(msg)
+  if (!media || media.kind !== 'stickerMessage') return
+  const ogg = await soundFor(media.msg.key.id)
+  if (!ogg) {
+    await sock.sendMessage(chat, { text: 'Não achei o áudio dessa figurinha. O !sync só funciona com figurinhas criadas pelo bot.' }, { quoted: msg })
+    return
+  }
+  await react(sock, msg, '', ACK)
+  try {
+    const webp = await downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+    const shifted = await shiftOgg(ogg, ms)
+    await sendSoundSticker(sock, chat, webp, shifted, true, ogg)
+    log(`🎚️  Figurinha ajustada em ${ms} ms`)
+  } catch (e) {
+    logErr('Erro no !sync:', e.stack || e.message)
+    await replyError(sock, msg, chat, '!sync', e)
+  }
+}
+
 async function handleCut(sock, msg, chat, cmd) {
   const parts = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/)
   const url = parts[1]
@@ -1304,6 +1347,11 @@ async function handle(sock, msg, cmd, arg = '') {
     }
     const help = HELP[name]
     await sock.sendMessage(chat, { text: help || `Não conheço o comando ${name}. Digite !menu para ver a lista.` }, { quoted: msg })
+    return
+  }
+
+  if (cmd === '!sync') {
+    await handleSync(sock, msg, chat, arg)
     return
   }
 

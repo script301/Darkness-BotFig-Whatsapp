@@ -35,6 +35,7 @@ export const T = {
       '',
       '*OUTROS*',
       '  ▸ !pegaaudio  guardar o som de uma figurinha',
+      '  ▸ !sync       ajustar o atraso do áudio',
       '  ▸ !h          como usar um comando',
       '  ▸ !menu       esta lista',
       '',
