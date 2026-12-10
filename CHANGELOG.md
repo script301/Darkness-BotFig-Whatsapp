@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.11.0
+- Horário do grupo corrigido: o bot usa o fuso de São Paulo (`!tz` para mudar). Antes ele usava o relógio do aparelho, que estava em UTC, e por isso fechava e abria 3 horas antes.
+- `!hora` mostra o horário do bot, o do aparelho e se o relógio do aparelho está desajustado em relação à internet.
+- Qualidade: modos `auto` (padrão, mantém os 8 s e reduz a qualidade até caber), `alto`, `medio` e `low`, para imagem e áudio. Comando curto: `!q`.
+- Comandos de configuração também pelo WhatsApp (dono): `!alt` (alerta), `!bkp` (backup), `!ck` (cookies) e `!tz`/`!hora`.
+- Menu com seção separada de comandos do dono.
+- Pedidos na fila: o bot responde com a posição (1️⃣ 2️⃣ 3️⃣…) e avisa que está na fila. Não há mais bloqueio por pessoa: vários pedidos seguidos entram na fila.
+- Comando incompleto ou com erro de uso responde com o exemplo de uso.
+- `!sf` confirma na hora que recebeu a parte (mesmo que esteja na fila), para você não ficar sem saber se o bot pegou o pedido.
+
 ## 2.10.1
 - Menu redesenhado em seções, com espaçamento e marcadores.
 - Ajuda por comando com `-h`: `!sa -h`, `!sf -h` etc. explicam como usar. `!h <comando>` também funciona, e `!h` sozinho mostra o menu.

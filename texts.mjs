@@ -12,7 +12,7 @@ export const R = {
 export const KEYCAPS = ['', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟']
 
 export const T = {
-  menu: ({ version, uptime }) =>
+  menu: ({ version, uptime, owner = false }) =>
     [
       `✦ *DARKNESS*  ·  v${version}`,
       '',
@@ -39,6 +39,28 @@ export const T = {
       '  ▸ !h          como usar um comando',
       '  ▸ !menu       esta lista',
       '',
+      ...(owner ? [
+        '*DONO*',
+        '  ▸ !q          qualidade (auto, alto, medio, low)',
+        '  ▸ !alt        alerta de queda e de CPU/RAM',
+        '  ▸ !bkp        backup (pasta ou WhatsApp)',
+        '  ▸ !ck         arquivo de cookies',
+        '  ▸ !tz         fuso do bot',
+        '  ▸ !hora       conferir o horário',
+        '  ▸ !grupo      horário de fechar e abrir',
+        '  ▸ !lim        limite de cortes on/off',
+        '  ▸ !sil        modo silencioso on/off',
+        '  ▸ !fila       fila persistente on/off',
+        '  ▸ !erros      últimos erros',
+        '  ▸ !pausar     pausar os pedidos',
+        '  ▸ !retomar    voltar a atender',
+        '  ▸ !reiniciar  reiniciar o bot',
+        '  ▸ !atualizar  procurar atualização',
+        '  ▸ !ping       testar conexão',
+        '  ▸ !status     situação do bot',
+        '  ▸ !admin      lista de admin',
+        '',
+      ] : []),
       '_Quer saber como usar? Digite o comando com -h, ex.: !sa -h_',
       '',
       `⏱️ Ativo há ${uptime}`,
@@ -136,22 +158,23 @@ export const T = {
     [
       '🎚️ *Qualidade das figurinhas*',
       '',
-      `  ▸ Áudio     ${q.audio}`,
       `  ▸ Imagem    ${q.imagem}`,
+      `  ▸ Áudio     ${q.audio}`,
       `  ▸ Duração   ${q.duracao}s`,
       '',
-      '_Altere com:_',
-      '  !qualidade audio normal|baixa|minima',
-      '  !qualidade imagem normal|baixa|minima',
-      '  !qualidade duracao 3 a 8',
-      '  !qualidade reset',
+      '_auto: mantém os 8s e reduz a qualidade até caber_',
+      '',
+      '  !q imagem auto|alto|medio|low',
+      '  !q audio auto|alto|medio|low',
+      '  !q duracao 3 a 8',
+      '  !q reset',
     ].join('\n'),
 
   qualityHelp: [
     '🎚️ *Use:*',
-    '  !qualidade audio normal|baixa|minima',
-    '  !qualidade imagem normal|baixa|minima',
-    '  !qualidade duracao 3 a 8',
-    '  !qualidade reset',
+    '  !q imagem auto|alto|medio|low',
+    '  !q audio auto|alto|medio|low',
+    '  !q duracao 3 a 8',
+    '  !q reset',
   ].join('\n'),
 }

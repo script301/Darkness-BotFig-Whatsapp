@@ -377,7 +377,8 @@ const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h', '!sync'])
-const ADMIN_COMMANDS = new Set(['!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila', '!qualidade'])
+const ALIAS = { '!q': '!qualidade', '!alt': '!alerta', '!bkp': '!backup', '!ck': '!cookies', '!lim': '!limite', '!sil': '!silencio' }
+const ADMIN_COMMANDS = new Set(['!alerta', '!backup', '!cookies', '!tz', '!hora', '!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila', '!qualidade'])
 const ERROR_LOG = []
 const QUEUE_FILE = './queue.json'
 const pendingJobs = new Map()
@@ -438,7 +439,7 @@ async function restoreQueue(sock) {
   }
 }
 
-const VERSION = '2.10.1'
+const VERSION = '2.11.0'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -605,8 +606,52 @@ function uptime() {
   return [d && `${d}d`, h && `${h}h`, `${m}min`].filter(Boolean).join(' ')
 }
 
-function menuText() {
-  return T.menu({ version: VERSION, uptime: uptime() })
+const DEFAULT_TZ = 'America/Sao_Paulo'
+const tzName = () => config.tz || DEFAULT_TZ
+function nowMinutes() {
+  const p = new Intl.DateTimeFormat('en-GB', { timeZone: tzName(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date())
+  return Number(p.find((x) => x.type === 'hour').value) * 60 + Number(p.find((x) => x.type === 'minute').value)
+}
+function setTz(arg) {
+  const z = String(arg || '').trim()
+  if (!z) return `🕒 Fuso do bot: ${tzName()}. Use: !tz America/Sao_Paulo`
+  try {
+    new Intl.DateTimeFormat('pt-BR', { timeZone: z })
+  } catch {
+    return `Fuso inválido: ${z}. Exemplo: America/Sao_Paulo`
+  }
+  config.tz = z
+  saveConfig()
+  return `🕒 Fuso definido: ${z}`
+}
+async function horaText() {
+  const now = new Date()
+  const local = new Intl.DateTimeFormat('pt-BR', { timeZone: tzName(), dateStyle: 'short', timeStyle: 'medium' }).format(now)
+  const host = now.toLocaleString('pt-BR')
+  let net = null
+  try {
+    const r = await fetch(`https://worldtimeapi.org/api/timezone/${tzName()}`, { signal: AbortSignal.timeout(5000) })
+    net = new Date((await r.json()).datetime)
+  } catch {}
+  const lines = [
+    '🕒 *Horário*',
+    `› Fuso do bot: ${tzName()}`,
+    `› Agora no bot: ${local}`,
+    `› Relógio do aparelho: ${host} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
+  ]
+  if (net && !isNaN(net)) {
+    const diff = Math.round((now - net) / 60000)
+    lines.push(Math.abs(diff) > 2
+      ? `› Diferença com a internet: ${diff} min ⚠️ o relógio do aparelho está desajustado`
+      : '› Relógio do aparelho certo ✅')
+  } else {
+    lines.push('› Não consegui checar a hora na internet.')
+  }
+  return lines.join('\n')
+}
+
+function menuText(owner = false) {
+  return T.menu({ version: VERSION, uptime: uptime(), owner })
 }
 
 async function notify(text) {
@@ -626,8 +671,11 @@ async function notifyError(cmd, e) {
   await notify(T.error(cmd, motivo))
 }
 
+const reactOnly = (sock, msg, emoji) =>
+  sock.sendMessage(msg.key.remoteJid, { react: { text: emoji, key: msg.key } }).catch(() => {})
+
 const SAY = {
-  '⚠️': null,
+  '⚠️': 'Uso incorreto. Digite o comando com -h para ver como usar, ex.: !sa -h.',
   '❌': 'Não consegui fazer isso agora. Tente de novo.',
   '⛔': 'Você já tem um pedido em andamento ou atingiu um limite. Espere e tente de novo.',
   '🚫': 'A fila está cheia no momento. Tente de novo em alguns minutos.',
@@ -744,30 +792,44 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOg
 
 const tmp = (ext) => join(tmpdir(), `${randomBytes(6).toString('hex')}.${ext}`)
 
-const QUALITY_DEFAULT = { audio: 'normal', imagem: 'normal', duracao: 8 }
-const AUDIO_BITRATE = { normal: '48k', baixa: '24k', minima: '12k' }
-const qualityCfg = () => ({ ...QUALITY_DEFAULT, ...(config.quality || {}) })
+const QUALITY_DEFAULT = { audio: 'auto', imagem: 'auto', duracao: 8 }
+const AUDIO_BITRATE = { alto: '48k', auto: '48k', medio: '24k', low: '12k' }
+const MODE_ALIAS = { normal: 'alto', baixa: 'medio', minima: 'low' }
+function qualityCfg() {
+  const q = { ...QUALITY_DEFAULT, ...(config.quality || {}) }
+  q.audio = MODE_ALIAS[q.audio] || q.audio
+  q.imagem = MODE_ALIAS[q.imagem] || q.imagem
+  return q
+}
+const audioBitrate = () => AUDIO_BITRATE[qualityCfg().audio] || '48k'
 const maxDur = () => Math.min(8, Math.max(3, Number(qualityCfg().duracao) || 8))
 
 function pickLadder(isVideo) {
   if (!isVideo) return [{ q: 70, fps: 15, t: 0 }, { q: 40, fps: 15, t: 0 }]
   const mode = qualityCfg().imagem
-  const base = mode === 'minima'
+  const base = mode === 'low'
     ? [
         { q: 20, fps: 10, t: 8, sz: 320 }, { q: 12, fps: 8, t: 8, sz: 256 },
         { q: 6, fps: 8, t: 6, sz: 224 }, { q: 2, fps: 6, t: 4, sz: 192 },
       ]
-    : mode === 'baixa'
+    : mode === 'medio'
       ? [
           { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8, sz: 384 },
           { q: 15, fps: 10, t: 8, sz: 384 }, { q: 10, fps: 8, t: 6, sz: 320 },
           { q: 5, fps: 8, t: 4, sz: 256 },
         ]
-      : [
-          { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
-          { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
-          { q: 10, fps: 8, t: 4, sz: 384 }, { q: 5, fps: 6, t: 3, sz: 320 }, { q: 5, fps: 5, t: 2, sz: 256 },
-        ]
+      : mode === 'alto'
+        ? [
+            { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
+            { q: 20, fps: 10, t: 6 }, { q: 15, fps: 10, t: 5 }, { q: 10, fps: 8, t: 4 },
+            { q: 10, fps: 8, t: 4, sz: 384 }, { q: 5, fps: 6, t: 3, sz: 320 }, { q: 5, fps: 5, t: 2, sz: 256 },
+          ]
+        : [
+            { q: 50, fps: 12, t: 8 }, { q: 35, fps: 12, t: 8 }, { q: 25, fps: 12, t: 8 },
+            { q: 20, fps: 10, t: 8, sz: 384 }, { q: 15, fps: 10, t: 8, sz: 384 }, { q: 10, fps: 8, t: 8, sz: 320 },
+            { q: 6, fps: 8, t: 8, sz: 256 }, { q: 3, fps: 6, t: 8, sz: 224 }, { q: 2, fps: 6, t: 8, sz: 192 },
+            { q: 2, fps: 6, t: 6, sz: 192 }, { q: 2, fps: 6, t: 4, sz: 192 },
+          ]
   const cap = maxDur()
   return base.map((r) => ({ ...r, t: Math.min(r.t, cap) }))
 }
@@ -846,7 +908,7 @@ async function toOgg(buffer, maxSeconds) {
     const af = `aresample=48000:async=1:first_pts=0,afade=t=in:d=0.02,afade=t=out:st=${Math.max(0, useDur - 0.12).toFixed(2)}:d=0.12`
     log(`🎵 ffmpeg áudio → ogg/opus (${useDur.toFixed(1)}s)...`)
     await run('ffmpeg', ['-y', '-i', inp, '-vn', '-map', '0:a:0', '-t', String(maxSeconds), '-af', af,
-      '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', AUDIO_BITRATE[qualityCfg().audio] || '48k', '-f', 'ogg', out])
+      '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', audioBitrate(), '-f', 'ogg', out])
     const buf = await readFile(out)
     if (buf.length < 200) throw new Error('SEM_AUDIO')
     const vol = await volume(out)
@@ -1364,7 +1426,7 @@ async function handle(sock, msg, cmd, arg = '') {
   if (cmd === '!h') {
     const name = arg ? (arg.startsWith('!') ? arg : '!' + arg) : ''
     if (!name) {
-      await sock.sendMessage(chat, { text: menuText() }, { quoted: msg })
+      await sock.sendMessage(chat, { text: menuText(isOwner(msg)) }, { quoted: msg })
       return
     }
     const help = HELP[name]
@@ -1411,7 +1473,7 @@ async function handle(sock, msg, cmd, arg = '') {
   }
 
   if (cmd === '!menu') {
-    await sock.sendMessage(chat, { text: menuText() })
+    await sock.sendMessage(chat, { text: menuText(isOwner(msg)) })
     return
   }
 
@@ -1436,6 +1498,7 @@ async function handle(sock, msg, cmd, arg = '') {
     const media = findMedia(msg)
     if (!media) {
       log('   sem mídia na mensagem nem na citada')
+      await react(sock, msg, '', HELP[cmd] || SAY['⚠️'])
       return
     }
     if (ACK_CMDS.has(cmd)) await react(sock, msg, '', ACK)
@@ -1626,8 +1689,7 @@ function parseHour(t) {
 const fmtHour = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
 
 function isClosedNow(close, open) {
-  const d = new Date()
-  const now = d.getHours() * 60 + d.getMinutes()
+  const now = nowMinutes()
   return close < open ? now >= close && now < open : now >= close || now < open
 }
 
@@ -1662,6 +1724,7 @@ async function checkSchedules() {
 }
 
 function startScheduler() {
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== tzName()) log(`🕒 O aparelho está em ${Intl.DateTimeFormat().resolvedOptions().timeZone}; os horários do grupo usam ${tzName()}.`)
   clearInterval(schedulerTimer)
   schedulerTimer = setInterval(checkSchedules, 60_000)
   checkSchedules()
@@ -1699,9 +1762,54 @@ async function handleGroupSchedule(sock, msg, chat, args) {
   checkSchedules()
 }
 
+function setAlerta(arg) {
+  const a = String(arg || '').trim()
+  if (!a) return config.ntfyTopic ? `🚨 Alerta ligado (tópico: ${config.ntfyTopic})` : '🚨 Alerta desligado. Use: !alt <tópico-do-ntfy>'
+  if (a.toLowerCase() === 'off') {
+    delete config.ntfyTopic
+    saveConfig()
+    return '🚨 Alerta desligado'
+  }
+  config.ntfyTopic = a
+  saveConfig()
+  return `🚨 Alerta ligado. Assine o tópico "${a}" no app ntfy.`
+}
+
+async function backupCommand(arg) {
+  const a = String(arg || '').trim().replace(/^["']|["']$/g, '')
+  const low = a.toLowerCase()
+  if (low.startsWith('zap')) {
+    const opt = low.slice(3).trim()
+    if (opt === 'off') {
+      config.backupZap = false
+      saveConfig()
+      return '💾 Backup pelo WhatsApp desligado'
+    }
+    if (opt === 'on') {
+      config.backupZap = true
+      saveConfig()
+    }
+    const ok = await sendBackupZap(true)
+    return ok ? '💾 Backup enviado no seu WhatsApp.' : '💾 Não consegui enviar o backup agora.'
+  }
+  if (low === 'off') {
+    delete config.backupPath
+    saveConfig()
+    return '💾 Backup em pasta desligado'
+  }
+  if (a) {
+    config.backupPath = resolve(a.replace(/^~(?=$|[\\/])/, homedir()))
+    saveConfig()
+  }
+  if (!config.backupPath) return '💾 Sem destino. Use: !bkp <pasta> ou !bkp zap on'
+  await backupNow(true)
+  return `💾 Backup em pasta: ${config.backupPath} (confira o resultado no console).`
+}
+
 async function handleAdmin(sock, msg, cmd, text) {
   const chat = msg.key.remoteJid
   const args = text.split(/\s+/).slice(1)
+  const rawArgs = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/).slice(1)
   if (cmd === '!ping') {
     await sock.sendMessage(chat, { text: T.pong(await pingServer()) })
   } else if (cmd === '!status') {
@@ -1757,7 +1865,7 @@ async function handleAdmin(sock, msg, cmd, text) {
     const parts = args.map((x) => x.toLowerCase())
     const [what, value] = parts
     const q = qualityCfg()
-    const modes = { audio: ['normal', 'baixa', 'minima'], imagem: ['normal', 'baixa', 'minima'] }
+    const modes = { audio: ['alto', 'medio', 'low', 'auto'], imagem: ['alto', 'medio', 'low', 'auto'] }
     if (!what) {
       await sock.sendMessage(chat, { text: T.qualityInfo(q) }, { quoted: msg })
     } else if (what === 'reset') {
@@ -1775,6 +1883,16 @@ async function handleAdmin(sock, msg, cmd, text) {
     } else {
       await sock.sendMessage(chat, { text: T.qualityHelp }, { quoted: msg })
     }
+  } else if (cmd === '!cookies') {
+    await sock.sendMessage(chat, { text: setCookies(rawArgs.join(' ')).msg }, { quoted: msg })
+  } else if (cmd === '!alerta') {
+    await sock.sendMessage(chat, { text: setAlerta(rawArgs.join(' ')) }, { quoted: msg })
+  } else if (cmd === '!backup') {
+    await sock.sendMessage(chat, { text: await backupCommand(rawArgs.join(' ')) }, { quoted: msg })
+  } else if (cmd === '!tz') {
+    await sock.sendMessage(chat, { text: setTz(rawArgs.join(' ')) }, { quoted: msg })
+  } else if (cmd === '!hora') {
+    await sock.sendMessage(chat, { text: await horaText() }, { quoted: msg })
   } else if (cmd === '!erros') {
     await sock.sendMessage(chat, { text: errorsText() })
   } else if (cmd === '!silencio') {
@@ -1993,7 +2111,7 @@ async function start() {
         if (ts && (ts < BOOT_TS - 5 || Date.now() / 1000 - ts > 120)) continue
         if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
-        const cmd = text.split(/\s+/)[0]
+        const cmd = ALIAS[text.split(/\s+/)[0]] || text.split(/\s+/)[0]
         const isAdminCmd = ADMIN_COMMANDS.has(cmd)
         if (!USER_COMMANDS.has(cmd) && !isAdminCmd) continue
         if (isDuplicate(msg)) continue
@@ -2040,15 +2158,10 @@ async function start() {
           continue
         }
         if (cmd === '!menu') {
-          sock.sendMessage(msg.key.remoteJid, { text: menuText() }).catch((e) => logErr('Menu:', e.message))
+          sock.sendMessage(msg.key.remoteJid, { text: menuText(owner) }).catch((e) => logErr('Menu:', e.message))
           continue
         }
         const locked = LOCKED_COMMANDS.has(cmd)
-        if (locked && busy.has(sender)) {
-          log('   ⏭️  ignorado: já existe um pedido dessa pessoa em andamento')
-          react(sock, msg, R.limit, 'Calma! Você já tem um pedido em andamento. Espere ele terminar.')
-          continue
-        }
         const isCut = cmd === '!corte' || cmd === '!cortesa' || cmd === '!audio'
         if (isCut && !owner && !config.noCutLimit && !cutAllowed(sender)) {
           log(`   ⛔ limite de ${CUT_LIMIT} cortes a cada 10 min atingido por ${sender.split('@')[0]}`)
@@ -2069,7 +2182,13 @@ async function start() {
         queued++
         const position = queued
         if (locked) busy.add(sender)
-        if (valid && position > 1) react(sock, msg, '', `Pedido recebido. Você está na posição ${position} da fila.`)
+        if (cmd === '!sf' && media) {
+          reactOnly(sock, msg, position > 1 ? (KEYCAPS[position] || '🔢') : '👍')
+          react(sock, msg, '', `Recebi! ${position > 1 ? `Estou na fila (posição ${position}). ` : ''}Se faltar uma parte, marque com !sf (tenho 1 min para juntar).`)
+        } else if (position > 1) {
+          reactOnly(sock, msg, KEYCAPS[position] || '🔢')
+          react(sock, msg, '', `Tá na fila (posição ${position}). Aguarde um pouco, já já sai.`)
+        }
         enqueueJob(sock, msg, cmd, arg, sender)
       } catch (e) {
         logErr('Erro ao receber mensagem:', e.stack || e.message)
