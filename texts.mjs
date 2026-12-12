@@ -42,7 +42,8 @@ export const T = {
       ...(owner ? [
         '*DONO*',
         '  ▸ !q          qualidade (auto, alto, medio, low)',
-        '  ▸ !alt        alerta de queda e de CPU/RAM',
+        '  ▸ !alt        alerta de queda (ntfy)',
+        '  ▸ !av         avisos de CPU/RAM no grupo on/off',
         '  ▸ !bkp        backup (pasta ou WhatsApp)',
         '  ▸ !ck         arquivo de cookies',
         '  ▸ !tz         fuso do bot',
@@ -132,6 +133,7 @@ export const T = {
     '▫️ *!limite off* / *!limite on* — desliga ou liga o limite de cortes e áudios',
     '▫️ *!silencio on* / *!silencio off* — só reações, sem respostas de texto',
     '▫️ *!erros* — mostra os últimos erros',
+    '▫️ *!av on* / *!av off* — avisos de CPU e memória no grupo principal',
     '▫️ *!qualidade* — áudio, imagem e duração das figurinhas (normal, baixa, mínima)',
     '▫️ *!fila on* / *!fila off* — guarda os pedidos se o bot reiniciar',
   ].join('\n'),

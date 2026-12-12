@@ -102,10 +102,8 @@ async function recursosText() {
 }
 
 async function sendResourceAlert(kind, title, body) {
-  const me = currentSock?.user ? B.jidNormalizedUser(currentSock.user.id) : null
-  if (me && connState === 'open') {
-    await currentSock.sendMessage(me, { text: `${title}\n${body}` }).catch((e) => logErr('Alerta de recursos (WhatsApp):', e.message))
-  }
+  if (config.hwAlerts === false) return
+  if (connState === 'open') await notify(`${title}\n${body}`)
   await ntfy(title.replace(/[*_]/g, ''), body)
   log(`🚨 ${title.replace(/[*_]/g, '')} · ${body}`)
 }
@@ -377,8 +375,8 @@ const cutUsage = new Map()
 const groupState = new Map()
 const groupRetry = new Map()
 const USER_COMMANDS = new Set(['!s', '!sa', '!sf', '!menu', '!re', '!corte', '!cortesa', '!audio', '!legenda', '!legendasa', '!fontes', '!pegaaudio', '!h', '!sync'])
-const ALIAS = { '!q': '!qualidade', '!alt': '!alerta', '!bkp': '!backup', '!ck': '!cookies', '!lim': '!limite', '!sil': '!silencio' }
-const ADMIN_COMMANDS = new Set(['!alerta', '!backup', '!cookies', '!tz', '!hora', '!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila', '!qualidade'])
+const ALIAS = { '!av': '!avisos', '!q': '!qualidade', '!alt': '!alerta', '!bkp': '!backup', '!ck': '!cookies', '!lim': '!limite', '!sil': '!silencio' }
+const ADMIN_COMMANDS = new Set(['!avisos', '!alerta', '!backup', '!cookies', '!tz', '!hora', '!atualizar', '!reiniciar', '!pausar', '!retomar', '!ping', '!status', '!grupo', '!admin', '!limite', '!silencio', '!erros', '!fila', '!qualidade'])
 const ERROR_LOG = []
 const QUEUE_FILE = './queue.json'
 const pendingJobs = new Map()
@@ -426,6 +424,7 @@ async function restoreQueue(sock) {
   for (const job of saved) {
     try {
       const msg = decodeMsg(job.msg)
+      markNoticed(msg)
       const ts = Number(msg.messageTimestamp)
       if (ts && Date.now() / 1000 - ts > JOB_MAX_AGE_S) {
         log(`   descartado (muito antigo): ${job.cmd}`)
@@ -439,7 +438,7 @@ async function restoreQueue(sock) {
   }
 }
 
-const VERSION = '2.11.0'
+const VERSION = '2.11.1'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -664,18 +663,27 @@ async function notify(text) {
   }
 }
 let lastErrNotify = 0
+async function notifySelf(text) {
+  if (!currentSock?.user) return
+  try {
+    await currentSock.sendMessage(B.jidNormalizedUser(currentSock.user.id), { text })
+  } catch (e) {
+    logErr('Aviso no seu chat falhou:', e.message)
+  }
+}
+
 async function notifyError(cmd, e) {
   if (Date.now() - lastErrNotify < 30_000) return
   lastErrNotify = Date.now()
   const motivo = String(e?.message || e).split('\n')[0].slice(0, 100)
-  await notify(T.error(cmd, motivo))
+  await notifySelf(T.error(cmd, motivo))
 }
 
 const reactOnly = (sock, msg, emoji) =>
   sock.sendMessage(msg.key.remoteJid, { react: { text: emoji, key: msg.key } }).catch(() => {})
 
 const SAY = {
-  '⚠️': 'Uso incorreto. Digite o comando com -h para ver como usar, ex.: !sa -h.',
+  '⚠️': null,
   '❌': 'Não consegui fazer isso agora. Tente de novo.',
   '⛔': 'Você já tem um pedido em andamento ou atingiu um limite. Espere e tente de novo.',
   '🚫': 'A fila está cheia no momento. Tente de novo em alguns minutos.',
@@ -784,7 +792,7 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOg
 
   log(`📤 Enviando figurinha com áudio (id ${message.key.id})`)
   await sock.relayMessage(chat, content, { messageId: message.key.id })
-  saveSound(message.key.id, storeOgg).catch((e) => logErr('Não salvei o áudio da figurinha:', e.message))
+  saveSound(message.key.id, storeOgg, webpBuf).catch((e) => logErr('Não salvei o áudio da figurinha:', e.message))
   return message.key.id
   bump('figurinha_som')
   log('✅ Figurinha com áudio enviada')
@@ -982,7 +990,21 @@ function findMedia(msg) {
       }
     }
   }
+  const stanza = ctx?.stanzaId
+  if (stanza && existsSync(join(SOUND_DIR, `${stanza}.webp`))) {
+    return {
+      msg: { key: { remoteJid: msg.key.remoteJid, id: stanza, participant: ctx.participant }, message: null },
+      kind: 'stickerMessage',
+      content: { isAnimated: true },
+      local: join(SOUND_DIR, `${stanza}.webp`),
+    }
+  }
   return null
+}
+
+async function loadMedia(sock, media) {
+  if (media.local) return readFile(media.local)
+  return downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
 }
 
 const pending = new Map()
@@ -1079,9 +1101,10 @@ function isDuplicate(msg) {
 
 const SOUND_DIR = './sounds'
 const SOUND_KEEP_MS = 7 * DAY_MS
-async function saveSound(id, ogg) {
+async function saveSound(id, ogg, webp) {
   mkdirSync(SOUND_DIR, { recursive: true })
   await writeFile(join(SOUND_DIR, `${id}.ogg`), ogg)
+  if (webp) await writeFile(join(SOUND_DIR, `${id}.webp`), webp)
 }
 async function soundFor(id) {
   if (!id) return null
@@ -1101,6 +1124,18 @@ async function pruneSounds() {
 }
 
 const ACK = 'Beleza, tô fazendo aqui. Aguarda aí 🙂'
+const noticed = new Set()
+const pausedNotice = new Map()
+const noticeKey = (msg) => `${msg.key.remoteJid}|${msg.key.id}`
+function markNoticed(msg) {
+  noticed.add(noticeKey(msg))
+  if (noticed.size > 500) noticed.delete(noticed.values().next().value)
+}
+function ackOnce(sock, msg) {
+  if (noticed.has(noticeKey(msg))) return Promise.resolve()
+  markNoticed(msg)
+  return react(sock, msg, '', ACK)
+}
 const ACK_CMDS = new Set(['!s', '!sa', '!legenda', '!legendasa'])
 const SYNC_MAX_MS = 2000
 
@@ -1190,8 +1225,8 @@ async function handleLegenda(sock, msg, chat, withSound) {
   const fonts = listFonts()
   const font = fonts[fontNum - 1]
   if (!font) {
-    log(`   !legenda: fonte ${fontNum} não existe (use !fontes)`)
-    await react(sock, msg, R.usage)
+    log(`   !legenda: fonte ${fontNum} não existe`)
+    await react(sock, msg, '', `A fonte ${fontNum} não existe. Digite !fontes para ver a lista.`)
     return
   }
   await react(sock, msg, R.working)
@@ -1200,7 +1235,7 @@ async function handleLegenda(sock, msg, chat, withSound) {
     const textFile = join(dir, 'texto.txt')
     await writeFile(textFile, wrapText(textRaw), 'utf8')
     const overlay = overlayFilter(join(FONTS_DIR, font), textFile, pos, size)
-    const buffer = await downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+    const buffer = await loadMedia(sock, media)
     const animated = media.kind === 'videoMessage' || (media.kind === 'stickerMessage' && !!media.content.isAnimated)
     const sticker = await makeSticker(buffer, animated, overlay)
     if (withSound) {
@@ -1228,14 +1263,18 @@ async function handleAudio(sock, msg, chat) {
   if (parts.length === 2) { start = 0; end = 10 }
   else if (parts.length >= 4) { start = parseTime(parts[2]); end = parseTime(parts[3]) }
   else if (parts.length === 3) { end = parseTime(parts[2]); start = end === null ? null : Math.max(0, end - 10) }
-  if (!url || !SUPPORTED.test(url) || start === null || end === null || end <= start) {
-    log('   uso incorreto de !audio')
-    await react(sock, msg, R.usage)
+  if (!url) return
+  if (!SUPPORTED.test(url)) {
+    await react(sock, msg, '', 'Esse link não é aceito. Use YouTube, Instagram ou TikTok.')
+    return
+  }
+  if (start === null || end === null || end <= start) {
+    await react(sock, msg, '', 'Tempo inválido. Exemplo: !audio <link> 1.10 1.25')
     return
   }
   if (end - start > MAX_CLIP_AUDIO) end = start + MAX_CLIP_AUDIO
   log(`🎧 !audio ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
-  await react(sock, msg, '', ACK)
+  await ackOnce(sock, msg)
   await react(sock, msg, R.working)
 
   let dir = null
@@ -1322,9 +1361,10 @@ async function shiftOgg(ogg, ms) {
 }
 
 async function handleSync(sock, msg, chat, arg) {
+  if (!arg) return
   const m = String(arg || '').match(/^([+-]?)(\d{1,4})$/)
   if (!m || Number(m[2]) > SYNC_MAX_MS) {
-    await sock.sendMessage(chat, { text: HELP['!sync'] }, { quoted: msg })
+    await react(sock, msg, '', 'Valor inválido. Use !sync +200 (atrasa o áudio) ou !sync -150 (adianta), de -2000 a 2000.')
     return
   }
   const ms = (m[1] === '-' ? -1 : 1) * Number(m[2])
@@ -1335,9 +1375,9 @@ async function handleSync(sock, msg, chat, arg) {
     await sock.sendMessage(chat, { text: 'Não achei o áudio dessa figurinha. O !sync só funciona com figurinhas criadas pelo bot.' }, { quoted: msg })
     return
   }
-  await react(sock, msg, '', ACK)
+  await ackOnce(sock, msg)
   try {
-    const webp = await downloadMediaMessage(media.msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+    const webp = await loadMedia(sock, media)
     const shifted = await shiftOgg(ogg, ms)
     await sendSoundSticker(sock, chat, webp, shifted, true, ogg)
     log(`🎚️  Figurinha ajustada em ${ms} ms`)
@@ -1350,9 +1390,9 @@ async function handleSync(sock, msg, chat, arg) {
 async function handleCut(sock, msg, chat, cmd) {
   const parts = getText(normalizeMessageContent(msg.message)).trim().split(/\s+/)
   const url = parts[1]
-  if (!url || !SUPPORTED.test(url)) {
-    log('   uso incorreto: !corte <link> [início] <fim>')
-    await react(sock, msg, '⚠️')
+  if (!url) return
+  if (!SUPPORTED.test(url)) {
+    await react(sock, msg, '', 'Esse link não é aceito. Use YouTube, Instagram ou TikTok.')
     return
   }
   let start = null
@@ -1365,8 +1405,7 @@ async function handleCut(sock, msg, chat, cmd) {
     if (end !== null) start = Math.max(0, end - MAX_CLIP)
   }
   if (start === null || end === null || end <= start) {
-    log('   tempo inválido')
-    await react(sock, msg, '⚠️')
+    await react(sock, msg, '', 'Tempo inválido. Exemplo: !corte <link> 2.05 2.25 (ou só o fim: !corte <link> 2).')
     return
   }
   let note = ''
@@ -1375,7 +1414,7 @@ async function handleCut(sock, msg, chat, cmd) {
     note = `\n(trecho cortado para ${MAX_CLIP}s, limite da figurinha)`
   }
   log(`✂️  ${cmd} ${url} de ${fmtSec(start)} até ${fmtSec(end)}`)
-  await react(sock, msg, '', ACK)
+  await ackOnce(sock, msg)
   await react(sock, msg, '⏳')
 
   let dir = null
@@ -1442,7 +1481,6 @@ async function handle(sock, msg, cmd, arg = '') {
   if (cmd === '!pegaaudio') {
     const media = findMedia(msg)
     if (!media) {
-      await react(sock, msg, '', HELP['!pegaaudio'])
       return
     }
     const ogg = await soundFor(media.msg.key.id)
@@ -1480,16 +1518,14 @@ async function handle(sock, msg, cmd, arg = '') {
   if (cmd === '!re') {
     const l = lastSound.get(chat)
     if (!l) {
-      await react(sock, msg, '⚠️')
+      await react(sock, msg, '', 'Não tenho nenhuma figurinha com som recente nesta conversa para reenviar.')
       return
     }
     try {
-      await react(sock, msg, '⏳')
       await sendSoundSticker(sock, chat, l.webp, l.ogg, l.animated)
-      await react(sock, msg, '✅')
     } catch (e) {
       logErr('Erro no !re:', e.stack || e.message)
-      await react(sock, msg, '❌')
+      await replyError(sock, msg, chat, '!re', e)
     }
     return
   }
@@ -1497,16 +1533,14 @@ async function handle(sock, msg, cmd, arg = '') {
   try {
     const media = findMedia(msg)
     if (!media) {
-      log('   sem mídia na mensagem nem na citada')
-      await react(sock, msg, '', HELP[cmd] || SAY['⚠️'])
+      const own = normalizeMessageContent(msg.message) || {}
+      const quoted = own.extendedTextMessage?.contextInfo?.quotedMessage
+      log(`   sem mídia reconhecida (própria: ${Object.keys(own).join(',') || '-'} | citada: ${quoted ? Object.keys(normalizeMessageContent(quoted) || quoted).join(',') || 'vazia' : 'não'})`)
       return
     }
-    if (ACK_CMDS.has(cmd)) await react(sock, msg, '', ACK)
+    if (ACK_CMDS.has(cmd)) await ackOnce(sock, msg)
     log(`   mídia: ${media.kind}`)
-    const buffer = await downloadMediaMessage(
-      media.msg, 'buffer', {},
-      { logger, reuploadRequest: sock.updateMediaMessage }
-    )
+    const buffer = await loadMedia(sock, media)
     log(`   baixada: ${(buffer.length / 1024).toFixed(0)}KB`)
 
     const isVideo = media.kind === 'videoMessage'
@@ -1515,7 +1549,7 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!s') {
       if (isAudio || isSticker) {
-        await react(sock, msg, '⚠️')
+        await react(sock, msg, '', 'O !s precisa de uma foto ou de um vídeo.')
         return
       }
       const sticker = await makeSticker(buffer, isVideo)
@@ -1528,7 +1562,7 @@ async function handle(sock, msg, cmd, arg = '') {
 
     if (cmd === '!sa') {
       if (!isVideo) {
-        await react(sock, msg, '⚠️')
+        await react(sock, msg, '', 'O !sa precisa de um vídeo com som.')
         return
       }
       let ogg
@@ -1536,7 +1570,7 @@ async function handle(sock, msg, cmd, arg = '') {
         ogg = await toOgg(buffer, maxDur())
       } catch {
         log('   vídeo sem áudio ou mudo')
-        await react(sock, msg, '❌')
+        await react(sock, msg, '', 'Esse vídeo não tem áudio (ou está mudo). Use !s para fazer a figurinha sem som.')
         return
       }
       const sticker = await makeSticker(buffer, true)
@@ -1557,7 +1591,7 @@ async function handle(sock, msg, cmd, arg = '') {
           slot.audio = { ogg: await toOgg(buffer, 10), src: buffer }
         } catch {
           log('   não achei áudio nisso')
-          await react(sock, msg, '❌')
+          await react(sock, msg, '', 'Não achei áudio nisso. Marque um áudio ou um vídeo com som (!sf som).')
           return
         }
       } else if (isSticker) {
@@ -1576,7 +1610,7 @@ async function handle(sock, msg, cmd, arg = '') {
       }
 
       clearSlot(keys)
-      await react(sock, msg, '', ACK)
+      await ackOnce(sock, msg)
       const v = slot.visual
       const sticker = v.sticker
         ? await addMeta(v.sticker).catch(() => v.sticker)
@@ -1883,6 +1917,14 @@ async function handleAdmin(sock, msg, cmd, text) {
     } else {
       await sock.sendMessage(chat, { text: T.qualityHelp }, { quoted: msg })
     }
+  } else if (cmd === '!avisos') {
+    const opt = (args[0] || '').toLowerCase()
+    if (opt === 'on' || opt === 'off') {
+      config.hwAlerts = opt === 'on'
+      saveConfig()
+      log(config.hwAlerts ? '🚨 Avisos de CPU/RAM ligados' : '🔕 Avisos de CPU/RAM desligados')
+    }
+    await sock.sendMessage(chat, { text: `🚨 Avisos de CPU e memória: *${config.hwAlerts === false ? 'desligados' : 'ligados'}*.\nEles saem no grupo principal. Use !av on ou !av off.` }, { quoted: msg })
   } else if (cmd === '!cookies') {
     await sock.sendMessage(chat, { text: setCookies(rawArgs.join(' ')).msg }, { quoted: msg })
   } else if (cmd === '!alerta') {
@@ -2154,7 +2196,10 @@ async function start() {
         }
         if (paused && !owner) {
           log('   ⏸️  ignorado: bot pausado')
-          react(sock, msg, R.paused)
+          if (Date.now() - (pausedNotice.get(sender) || 0) > 5 * 60_000) {
+            pausedNotice.set(sender, Date.now())
+            react(sock, msg, R.paused)
+          }
           continue
         }
         if (cmd === '!menu') {
@@ -2182,10 +2227,8 @@ async function start() {
         queued++
         const position = queued
         if (locked) busy.add(sender)
-        if (cmd === '!sf' && media) {
-          reactOnly(sock, msg, position > 1 ? (KEYCAPS[position] || '🔢') : '👍')
-          react(sock, msg, '', `Recebi! ${position > 1 ? `Estou na fila (posição ${position}). ` : ''}Se faltar uma parte, marque com !sf (tenho 1 min para juntar).`)
-        } else if (position > 1) {
+        if (position > 1) {
+          markNoticed(msg)
           reactOnly(sock, msg, KEYCAPS[position] || '🔢')
           react(sock, msg, '', `Tá na fila (posição ${position}). Aguarde um pouco, já já sai.`)
         }
@@ -2388,6 +2431,10 @@ function startConsole() {
       log(config.persistQueue ? '📋 Fila persistente ligada' : '📋 Fila persistente desligada')
     } else if (c === 'erros') {
       console.log(errorsText().replace(/[*_]/g, ''))
+    } else if (c === 'avisos on' || c === 'avisos off') {
+      config.hwAlerts = c === 'avisos on'
+      saveConfig()
+      log(config.hwAlerts ? '🚨 Avisos de CPU/RAM ligados' : '🔕 Avisos de CPU/RAM desligados')
     } else if (c === 'pausar') {
       doPause()
     } else if (c === 'retomar') {

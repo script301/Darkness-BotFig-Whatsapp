@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.11.1
+- A ajuda de um comando só aparece quando pedida (`!sa -h` ou `!h sa`). Comando sem mídia ou sem link não responde mais nada.
+- Erros de verdade são explicados: vídeo sem áudio, tipo de mídia errado, fonte inexistente, link não aceito, tempo inválido e valor de `!sync` inválido.
+- Corrigido o `!sf` (e `!legenda`, `!sync`) ao marcar uma figurinha criada pelo próprio bot: ela agora é reconhecida, e não gerava mais a mensagem repetida.
+- "Tá na fila" e "Beleza, tô fazendo" não se repetem para o mesmo pedido, nem depois que o bot reinicia.
+- Avisos de erro de figurinha vão só para o seu chat, e não mais para o grupo principal.
+- Aviso de "bot pausado" no máximo uma vez a cada 5 minutos por pessoa.
+- Avisos de CPU e memória saem no grupo principal. `!av on` / `!av off` liga ou desliga (também `avisos on|off` no console).
+
 ## 2.11.0
 - Horário do grupo corrigido: o bot usa o fuso de São Paulo (`!tz` para mudar). Antes ele usava o relógio do aparelho, que estava em UTC, e por isso fechava e abria 3 horas antes.
 - `!hora` mostra o horário do bot, o do aparelho e se o relógio do aparelho está desajustado em relação à internet.
