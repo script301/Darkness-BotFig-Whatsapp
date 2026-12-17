@@ -8,7 +8,7 @@ import makeWASocket, {
 import * as B from '@whiskeysockets/baileys'
 import pino from 'pino'
 import webp from 'node-webpmux'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { writeFile, readFile, rm, mkdtemp, readdir, stat } from 'node:fs/promises'
 import { readdirSync, mkdirSync, rmSync } from 'node:fs'
@@ -64,6 +64,9 @@ let watchdogTimer = null
 let wasOnlineBefore = false
 let shuttingDown = false
 let pairingNumber = ''
+let currentPairingCode = ''
+let credsState = null
+let pairingResolve = null
 let paused = false
 let queued = 0
 let schedulerTimer = null
@@ -335,14 +338,83 @@ function startPanelServer() {
     },
     onAction: async (action, payload) => {
       switch (action) {
+        case 'exec': return await handleConsoleCommand(payload?.value || payload?.cmd || '')
         case 'dono': return setOwner(payload?.value)
         case 'cookies': return setCookies(payload?.value)
         case 'grupo': return payload?.jid ? setMainGroupByJid(payload.jid) : setMainGroupFromLast()
+        case 'numero':
+        case 'pairingNumber': return await setPairingNumber(payload?.value)
         case 'pausar': return doPause()
         case 'retomar': return doResume()
         case 'reiniciar': return doRestart()
         case 'atualizar': return doUpdateCheck()
         case 'ping': return await doPing()
+        case 'silencio': {
+          config.silent = !!payload?.value
+          saveConfig()
+          log(config.silent ? '🤫 Modo silencioso ligado pelo painel' : '💬 Modo silencioso desligado pelo painel')
+          return { ok: true, msg: config.silent ? 'Modo silencioso ativado' : 'Modo silencioso desativado' }
+        }
+        case 'fila': {
+          config.persistQueue = !!payload?.value
+          saveConfig()
+          log(config.persistQueue ? '📋 Fila persistente ligada pelo painel' : '📋 Fila persistente desligada pelo painel')
+          return { ok: true, msg: config.persistQueue ? 'Fila persistente ativada' : 'Fila persistente desativada' }
+        }
+        case 'avisos': {
+          config.hwAlerts = !!payload?.value
+          saveConfig()
+          log(config.hwAlerts ? '🚨 Avisos de CPU/RAM ligados pelo painel' : '🔕 Avisos de CPU/RAM desligados pelo painel')
+          return { ok: true, msg: config.hwAlerts ? 'Avisos de hardware ligados' : 'Avisos de hardware desligados' }
+        }
+        case 'limite': {
+          config.noCutLimit = !payload?.value
+          saveConfig()
+          log(config.noCutLimit ? '🔓 Limite de cortes desativado pelo painel' : '🔒 Limite de cortes ativado pelo painel')
+          return { ok: true, msg: config.noCutLimit ? 'Limite de cortes desativado' : 'Limite de cortes ativado' }
+        }
+        case 'privado': {
+          config.privadoOnly = !!payload?.value
+          saveConfig()
+          log(config.privadoOnly ? '🔒 Modo privado ativado pelo painel' : '🔓 Modo privado desligado pelo painel')
+          return { ok: true, msg: config.privadoOnly ? 'Modo privado ativado' : 'Modo privado desligado' }
+        }
+        case 'dailyMessage': {
+          config.dailyMessage = payload?.value || ''
+          saveConfig()
+          log(config.dailyMessage ? '⏰ Mensagem automática diária configurada' : '⏰ Mensagem automática diária removida')
+          return { ok: true, msg: config.dailyMessage ? 'Mensagem diária configurada' : 'Mensagem diária removida' }
+        }
+        case 'limparAuth': {
+          log('🧹 Solicitação do painel web: Limpando pasta auth e reiniciando bot...')
+          try {
+            const authDir = './auth'
+            rmSync(authDir, { recursive: true, force: true })
+            mkdirSync(authDir, { recursive: true })
+            pairingNumber = ''
+            config.pairingNumber = ''
+            currentPairingCode = ''
+            saveConfig()
+            log('✅ Pasta auth limpa com sucesso. Reiniciando bot em instantes...')
+            setTimeout(() => {
+              if (process.send) {
+                process.send({ type: 'restart' })
+              } else {
+                try {
+                  spawn(process.argv[0], process.argv.slice(1), {
+                    detached: true,
+                    stdio: 'inherit'
+                  }).unref()
+                } catch {}
+                process.exit(0)
+              }
+            }, 600)
+            return { ok: true, msg: 'Pasta auth limpa! Reiniciando bot...' }
+          } catch (e) {
+            logErr('Erro ao limpar pasta auth via painel:', e.message)
+            return { ok: false, msg: `Erro ao limpar pasta: ${e.message}` }
+          }
+        }
         default: return { ok: false, msg: 'Ação desconhecida' }
       }
     },
@@ -362,8 +434,19 @@ function startPanelServer() {
       stats: { today: statsToday(), week: statsWeek(7) },
       owner: config.owner ? `+${config.owner}` : '',
       cookies: cookiesPath() || '',
+      pairingNumber: pairingNumber || config.pairingNumber || '',
+      pairingCode: currentPairingCode || '',
+      isRegistered: !!(credsState?.creds?.registered),
       mainGroupJid: mainGroup ? mainGroup.jid : '',
       update: await gitUpdateState(),
+      config: {
+        silent: !!config.silent,
+        persistQueue: config.persistQueue !== false,
+        hwAlerts: config.hwAlerts !== false,
+        noCutLimit: !!config.noCutLimit,
+        privadoOnly: !!config.privadoOnly,
+        dailyMessage: config.dailyMessage || '',
+      },
     }),
   })
 }
@@ -438,7 +521,7 @@ async function restoreQueue(sock) {
   }
 }
 
-const VERSION = '2.11.1'
+const VERSION = '2.11.2'
 const PANEL_WIDTH = 44
 const ART_TOP = [
   '█████ █████ ████  █████ ████  █████',
@@ -793,9 +876,9 @@ async function sendSoundSticker(sock, chat, webpBuf, oggBuf, isAnimated, storeOg
   log(`📤 Enviando figurinha com áudio (id ${message.key.id})`)
   await sock.relayMessage(chat, content, { messageId: message.key.id })
   saveSound(message.key.id, storeOgg, webpBuf).catch((e) => logErr('Não salvei o áudio da figurinha:', e.message))
-  return message.key.id
   bump('figurinha_som')
   log('✅ Figurinha com áudio enviada')
+  return message.key.id
 }
 
 const tmp = (ext) => join(tmpdir(), `${randomBytes(6).toString('hex')}.${ext}`)
@@ -1071,6 +1154,7 @@ async function downloadSection(url, start, end) {
   }
 }
 const busy = new Set()
+const lastDailySent = new Map()
 function enqueueJob(sock, msg, cmd, arg, senderOverride) {
   const sender = senderOverride || msg.key.participant || msg.key.remoteJid
   const key = `${msg.key.remoteJid}|${msg.key.id}`
@@ -1430,7 +1514,7 @@ async function handleCut(sock, msg, chat, cmd) {
     }
     bump('corte')
     log('✅ Corte enviado')
-    await react(sock, msg, '✅')
+    await reactOnly(sock, msg, '✅')
     if (note) log(note.trim())
   } catch (e) {
     bump('erro')
@@ -1556,7 +1640,7 @@ async function handle(sock, msg, cmd, arg = '') {
       await sock.sendMessage(chat, { sticker })
       bump('figurinha')
       log('✅ Figurinha normal enviada')
-      await react(sock, msg, '✅')
+      await reactOnly(sock, msg, '✅')
       return
     }
 
@@ -1578,7 +1662,7 @@ async function handle(sock, msg, cmd, arg = '') {
         ogg = await toOgg(buffer, sticker.stickerSeconds).catch(() => ogg)
       }
       await sendSoundSticker(sock, chat, sticker, ogg, true)
-      await react(sock, msg, '✅')
+      await reactOnly(sock, msg, '✅')
       return
     }
 
@@ -1620,7 +1704,7 @@ async function handle(sock, msg, cmd, arg = '') {
         ogg = await toOgg(slot.audio.src, sticker.stickerSeconds).catch(() => slot.audio.ogg)
       }
       await sendSoundSticker(sock, chat, sticker, ogg, v.isVideo)
-      await react(sock, msg, '✅')
+      await reactOnly(sock, msg, '✅')
     }
   } catch (e) {
     bump('erro')
@@ -2044,12 +2128,45 @@ async function resolveVersion() {
 }
 
 async function start() {
-  const { state, saveCreds } = await useMultiFileAuthState('./auth')
-  if (!state.creds.registered && !pairingNumber) {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
-    pairingNumber = (await rl.question('Seu número com DDI+DDD (ex: 5511999999999): ')).replace(/\D/g, '')
-    rl.close()
+  // Clean auth folder if it has 0 or 1 files (stale state from failed pairing)
+  const authDir = './auth'
+  let authFiles = []
+  try {
+    authFiles = await readdir(authDir).catch(() => [])
+  } catch {
+    // Directory doesn't exist yet, that's fine
   }
+
+  if (authFiles.length <= 1) {
+    log('🧹 Pasta auth com estado incompleto detectada. Limpando e reiniciando pareamento...')
+    try {
+      rmSync(authDir, { recursive: true, force: true })
+      mkdirSync(authDir, { recursive: true })
+    } catch (e) {
+      logErr('Erro ao limpar pasta auth:', e.message)
+    }
+  }
+
+  const { state, saveCreds } = await useMultiFileAuthState('./auth')
+  credsState = state
+  pairingNumber ||= config.pairingNumber || ''
+
+  if (!state.creds.registered && !pairingNumber) {
+    log('📱 WhatsApp aguardando pareamento! Configure seu número no console ou no Painel Web.')
+    pairingNumber = await new Promise((resolve) => {
+      pairingResolve = resolve
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+      rl.question('Seu número com DDI+DDD (ex: 5511999999999) [ou configure no Painel Web]: ').then((ans) => {
+        rl.close()
+        const n = (ans || '').replace(/\D/g, '')
+        if (n) {
+          setPairingNumber(n)
+          resolve(n)
+        }
+      }).catch(() => {})
+    })
+  }
+
   const version = await resolveVersion()
   const sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -2065,16 +2182,8 @@ async function start() {
     sock.ev.on('connection.update', async ({ qr }) => {
       if (!qr || requested) return
       requested = true
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          const code = await sock.requestPairingCode(pairingNumber)
-          console.log(`\nCÓDIGO: ${code}\n`)
-          console.log('WhatsApp > Aparelhos conectados > Conectar > "Conectar com número de telefone" e digite o código.\n')
-          return
-        } catch (e) {
-          logErr(`Falha ao pedir o código (tentativa ${attempt}/3): ${e.message}`)
-          await sleep(2000)
-        }
+      if (pairingNumber) {
+        await requestPairingCodeForSock(sock, pairingNumber)
       }
     })
   }
@@ -2087,6 +2196,7 @@ async function start() {
       log(`📶 Conexão: ${connection}`)
     }
     if (connection === 'open') {
+      currentPairingCode = ''
       log('✅ Bot online!')
       markUp(sock)
       restoreQueue(sock)
@@ -2151,7 +2261,9 @@ async function start() {
         if (msg.key.remoteJid === 'status@broadcast') continue
         const ts = Number(msg.messageTimestamp)
         if (ts && (ts < BOOT_TS - 5 || Date.now() / 1000 - ts > 120)) continue
-        if (msg.key.remoteJid.endsWith('@g.us')) lastGroup = { jid: msg.key.remoteJid }
+        if (msg.key.remoteJid.endsWith('@g.us')) {
+          if (!mainGroup) lastGroup = { jid: msg.key.remoteJid }
+        }
         const text = getText(normalizeMessageContent(msg.message)).toLowerCase()
         const cmd = ALIAS[text.split(/\s+/)[0]] || text.split(/\s+/)[0]
         const isAdminCmd = ADMIN_COMMANDS.has(cmd)
@@ -2159,6 +2271,26 @@ async function start() {
         if (isDuplicate(msg)) continue
         const sender = msg.key.participant || msg.key.remoteJid
         const owner = isOwner(msg)
+        const isPrivateChat = !msg.key.remoteJid.endsWith('@g.us')
+        if (isPrivateChat && !owner && config.privadoOnly) {
+          if (config.dailyMessage) {
+            const todayStart = new Date()
+            todayStart.setHours(0, 0, 0, 0)
+            const todayKey = todayStart.getTime()
+            const jid = msg.key.remoteJid
+            const last = lastDailySent.get(jid)
+            if (!last || last < todayKey) {
+              lastDailySent.set(jid, todayKey)
+              sock.sendMessage(jid, { text: config.dailyMessage }).then(() => {
+                log(`⏰ mensagem diária enviada para ${jid.split('@')[0]}`)
+              }).catch((e) => logErr('Erro ao enviar mensagem diária:', e.message))
+              // descarta entradas de dias anteriores
+              for (const [k, v] of lastDailySent) if (v < todayKey) lastDailySent.delete(k)
+            }
+          }
+          log(`🔒 mensagem de ${sender.split('@')[0]} ignorada: privado só para o dono`)
+          continue
+        }
         if (isAdminCmd) {
           if (!owner) {
             log(`🔒 ${cmd} de ${sender.split('@')[0]} ignorado: não é o dono`)
@@ -2250,6 +2382,44 @@ function setOwner(numRaw) {
   saveConfig()
   log(`👑 Dono definido: +${num}`)
   return { ok: true, msg: `Dono definido: +${num}` }
+}
+
+async function setPairingNumber(numRaw) {
+  const num = String(numRaw || '').replace(/\D/g, '')
+  if (num.length < 10 || num.length > 15) return { ok: false, msg: 'Número inválido. Use DDI+DDD+número, ex.: 5511999999999' }
+  pairingNumber = num
+  config.pairingNumber = num
+  saveConfig()
+  log(`📱 Número de pareamento WhatsApp configurado: +${num}`)
+  if (pairingResolve) {
+    pairingResolve(num)
+    pairingResolve = null
+  }
+  let code = null
+  if (currentSock && !credsState?.creds?.registered) {
+    code = await requestPairingCodeForSock(currentSock, num).catch((e) => {
+      logErr('Erro ao pedir código de pareamento:', e.message)
+      return null
+    })
+  }
+  return { ok: true, msg: `Número definido: +${num}. Solicitando código...`, code: code || currentPairingCode || '' }
+}
+
+async function requestPairingCodeForSock(sock, num) {
+  if (!sock || !num) return false
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const code = await sock.requestPairingCode(num)
+      currentPairingCode = code
+      log(`\n🔑 CÓDIGO DE PAREAMENTO: ${code}\n`)
+      log('WhatsApp > Aparelhos conectados > Conectar > "Conectar com número de telefone" e digite o código.\n')
+      return code
+    } catch (e) {
+      logErr(`Falha ao pedir o código (tentativa ${attempt}/3): ${e.message}`)
+      await sleep(2000)
+    }
+  }
+  return null
 }
 
 function setCookies(argRaw) {
@@ -2345,117 +2515,179 @@ async function gitUpdateState() {
   return { state: 'disponivel', local: local.slice(0, 7), remote: remote.slice(0, 7) }
 }
 
+function emitToStdin(line) {
+  try {
+    process.stdin.emit('data', Buffer.from(line + '\n', 'utf8'))
+  } catch {}
+}
+
+async function handleConsoleCommand(line) {
+  const raw = String(line || '').trim()
+  if (!raw) return { ok: false, msg: 'Comando vazio' }
+  log(`💻 Console: ${raw}`)
+  emitToStdin(raw)
+  const low = raw.toLowerCase()
+
+  if (low.startsWith('cookies')) {
+    const r = setCookies(raw.slice(7))
+    log(r.msg)
+    return r
+  }
+  if (low === 'backup' || low.startsWith('backup ')) {
+    const arg = raw.slice(6).trim().replace(/["']/g, '')
+    if (arg.toLowerCase().startsWith('zap')) {
+      const opt = arg.slice(3).trim().toLowerCase()
+      if (opt === 'off') {
+        config.backupZap = false
+        saveConfig()
+        log('💾 Backup por WhatsApp desligado')
+        return { ok: true, msg: 'Backup por WhatsApp desligado' }
+      }
+      if (opt === 'on') {
+        config.backupZap = true
+        saveConfig()
+        log('💾 Backup por WhatsApp ligado (1x por dia)')
+      }
+      await sendBackupZap(true)
+      return { ok: true, msg: 'Backup por WhatsApp solicitado' }
+    }
+    if (arg === 'off') {
+      delete config.backupPath
+      saveConfig()
+      log('💾 Backup desligado')
+      return { ok: true, msg: 'Backup desligado' }
+    }
+    if (arg) {
+      config.backupPath = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
+      saveConfig()
+      log(`💾 Destino do backup: ${config.backupPath}`)
+    }
+    if (!config.backupPath) {
+      log('💾 Sem destino. Use: backup <pasta>  (ex.: backup /mnt/pc/darkness)')
+      return { ok: false, msg: 'Sem destino. Use: backup <pasta>' }
+    }
+    log('💾 Fazendo backup agora...')
+    await backupNow(true)
+    return { ok: true, msg: 'Backup iniciado' }
+  }
+  if (low.startsWith('alerta')) {
+    const arg = raw.slice(7).trim()
+    if (!arg) {
+      const msg = config.ntfyTopic ? `🚨 Alerta ligado (tópico: ${config.ntfyTopic})` : '🚨 Alerta desligado. Use: alerta <tópico-do-ntfy>'
+      log(msg)
+      return { ok: true, msg }
+    }
+    if (arg.toLowerCase() === 'off') {
+      delete config.ntfyTopic
+      saveConfig()
+      log('🚨 Alerta desligado')
+      return { ok: true, msg: 'Alerta desligado' }
+    }
+    config.ntfyTopic = arg
+    saveConfig()
+    const msg = `🚨 Alerta ligado. Assine o tópico "${arg}" no app ntfy do seu celular.`
+    log(msg)
+    return { ok: true, msg }
+  }
+  if (low.startsWith('dono')) {
+    const r = setOwner(raw.slice(4))
+    log(r.msg)
+    return r
+  }
+  if (low.startsWith('numero') || low.startsWith('parear')) {
+    const r = setPairingNumber(raw.replace(/^(numero|parear)/i, ''))
+    return r
+  }
+  if (low.startsWith('exec')) {
+    return await handleConsoleCommand(raw.slice(4))
+  }
+  if (low === 'grupo') {
+    const r = await setMainGroupFromLast()
+    log(r.msg)
+    return r
+  }
+  if (low === 'limite on' || low === 'limite off') {
+    config.noCutLimit = low === 'limite off'
+    saveConfig()
+    const msg = config.noCutLimit ? '🔓 Limite de cortes/áudios desativado' : '🔒 Limite de cortes/áudios ativado (3 a cada 10 min)'
+    log(msg)
+    return { ok: true, msg }
+  }
+  if (low === 'silencio on' || low === 'silencio off') {
+    config.silent = low === 'silencio on'
+    saveConfig()
+    const msg = config.silent ? '🤫 Modo silencioso ligado (só reações)' : '💬 Modo silencioso desligado'
+    log(msg)
+    return { ok: true, msg }
+  }
+  if (low === 'fila on' || low === 'fila off') {
+    config.persistQueue = low === 'fila on'
+    saveConfig()
+    const msg = config.persistQueue ? '📋 Fila persistente ligada' : '📋 Fila persistente desligada'
+    log(msg)
+    return { ok: true, msg }
+  }
+  if (low === 'erros') {
+    const txt = errorsText().replace(/[*_]/g, '')
+    console.log(txt)
+    log(txt)
+    return { ok: true, msg: txt }
+  }
+  if (low === 'avisos on' || low === 'avisos off') {
+    config.hwAlerts = low === 'avisos on'
+    saveConfig()
+    const msg = config.hwAlerts ? '🚨 Avisos de CPU/RAM ligados' : '🔕 Avisos de CPU/RAM desligados'
+    log(msg)
+    return { ok: true, msg }
+  }
+  if (low === 'pausar') {
+    doPause()
+    return { ok: true, msg: 'Bot pausado' }
+  }
+  if (low === 'retomar') {
+    doResume()
+    return { ok: true, msg: 'Bot retomado' }
+  }
+  if (low === 'reiniciar') {
+    const r = doRestart()
+    log(r.msg)
+    return r
+  }
+  if (low === 'ping') {
+    const r = await doPing()
+    log(r.msg)
+    return r
+  }
+  if (low === 'menu') {
+    const txt = '\n' + menuText().replace(/[*_]/g, '') + '\n'
+    console.log(txt)
+    log(txt)
+    return { ok: true, msg: 'Menu exibido no console' }
+  }
+  if (low === 'status') {
+    printHealth()
+    return { ok: true, msg: 'Status exibido no console' }
+  }
+  if (low === 'atualizar') {
+    const r = doUpdateCheck()
+    log(r.msg)
+    return r
+  }
+  if (low === 'ajuda' || low === 'help') {
+    console.log(T.consoleHelp)
+    log(T.consoleHelp)
+    log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
+    return { ok: true, msg: 'Comandos de ajuda exibidos no console' }
+  }
+  log(`Comando desconhecido: "${raw}". Digite 'ajuda'.`)
+  return { ok: false, msg: `Comando desconhecido: "${raw}". Digite 'ajuda'.` }
+}
+
 function startConsole() {
   if (consoleStarted) return
   consoleStarted = true
   const rl = rlSimple.createInterface({ input: process.stdin })
-  rl.on('line', async (line) => {
-    const raw = line.trim()
-    if (raw.toLowerCase().startsWith('cookies')) {
-      log(setCookies(raw.slice(7)).msg)
-      return
-    }
-    if (raw.toLowerCase() === 'backup' || raw.toLowerCase().startsWith('backup ')) {
-      const arg = raw.slice(6).trim().replace(/["']/g, '')
-      if (arg.toLowerCase().startsWith('zap')) {
-        const opt = arg.slice(3).trim().toLowerCase()
-        if (opt === 'off') {
-          config.backupZap = false
-          saveConfig()
-          log('💾 Backup por WhatsApp desligado')
-          return
-        }
-        if (opt === 'on') {
-          config.backupZap = true
-          saveConfig()
-          log('💾 Backup por WhatsApp ligado (1x por dia)')
-        }
-        await sendBackupZap(true)
-        return
-      }
-      if (arg === 'off') {
-        delete config.backupPath
-        saveConfig()
-        log('💾 Backup desligado')
-        return
-      }
-      if (arg) {
-        config.backupPath = resolve(arg.replace(/^~(?=$|[\\/])/, homedir()))
-        saveConfig()
-        log(`💾 Destino do backup: ${config.backupPath}`)
-      }
-      if (!config.backupPath) {
-        log('💾 Sem destino. Use: backup <pasta>  (ex.: backup /mnt/pc/darkness)')
-        return
-      }
-      log('💾 Fazendo backup agora...')
-      await backupNow(true)
-      return
-    }
-    if (raw.toLowerCase().startsWith('alerta')) {
-      const arg = raw.slice(7).trim()
-      if (!arg) {
-        log(config.ntfyTopic ? `🚨 Alerta ligado (tópico: ${config.ntfyTopic})` : '🚨 Alerta desligado. Use: alerta <tópico-do-ntfy>')
-        return
-      }
-      if (arg.toLowerCase() === 'off') {
-        delete config.ntfyTopic
-        saveConfig()
-        log('🚨 Alerta desligado')
-        return
-      }
-      config.ntfyTopic = arg
-      saveConfig()
-      log(`🚨 Alerta ligado. Assine o tópico "${arg}" no app ntfy do seu celular.`)
-      return
-    }
-    if (raw.toLowerCase().startsWith('dono')) {
-      log(setOwner(raw.slice(4)).msg)
-      return
-    }
-    const c = raw.toLowerCase()
-    if (!c) return
-    if (c === 'grupo') {
-      log((await setMainGroupFromLast()).msg)
-    } else if (c === 'limite on' || c === 'limite off') {
-      config.noCutLimit = c === 'limite off'
-      saveConfig()
-      log(config.noCutLimit ? '🔓 Limite de cortes/áudios desativado' : '🔒 Limite de cortes/áudios ativado (3 a cada 10 min)')
-    } else if (c === 'silencio on' || c === 'silencio off') {
-      config.silent = c === 'silencio on'
-      saveConfig()
-      log(config.silent ? '🤫 Modo silencioso ligado (só reações)' : '💬 Modo silencioso desligado')
-    } else if (c === 'fila on' || c === 'fila off') {
-      config.persistQueue = c === 'fila on'
-      saveConfig()
-      log(config.persistQueue ? '📋 Fila persistente ligada' : '📋 Fila persistente desligada')
-    } else if (c === 'erros') {
-      console.log(errorsText().replace(/[*_]/g, ''))
-    } else if (c === 'avisos on' || c === 'avisos off') {
-      config.hwAlerts = c === 'avisos on'
-      saveConfig()
-      log(config.hwAlerts ? '🚨 Avisos de CPU/RAM ligados' : '🔕 Avisos de CPU/RAM desligados')
-    } else if (c === 'pausar') {
-      doPause()
-    } else if (c === 'retomar') {
-      doResume()
-    } else if (c === 'reiniciar') {
-      log(doRestart().msg)
-    } else if (c === 'ping') {
-      log((await doPing()).msg)
-    } else if (c === 'menu') {
-      console.log('\n' + menuText().replace(/[*_]/g, '') + '\n')
-    } else if (c === 'status') {
-      printHealth()
-    } else if (c === 'atualizar') {
-      log(doUpdateCheck().msg)
-    } else if (c === 'ajuda' || c === 'help') {
-      console.log(T.consoleHelp)
-      log(`Grupo principal atual: ${mainGroup ? mainGroup.name : 'nenhum'}`)
-    } else {
-      log("Comando desconhecido. Digite 'ajuda'.")
-    }
-  })
+  rl.on('line', (line) => handleConsoleCommand(line))
 }
 
 let syncing = false

@@ -6,3 +6,9 @@ cookies.txt
 *.log
 stats.json
 fonts/
+CONTEXTO.md
+sounds/
+.serena/
+package-lock.json
+.claude/
+.playwright-mcp
